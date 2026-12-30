@@ -166,29 +166,87 @@ function lessonText(field) {
 const V_SEC_RE = /^【(.+?)】$/;
 const V_HEAD_RE = /^\d+\s*[.、)）]\s*\S/;
 
+function setIpaFont(value, save = true) {
+  const font = value === 'longman' ? 'longman' : 'oxford';
+  document.documentElement.dataset.ipa = font;
+  document.querySelectorAll('[data-ipa-choice]').forEach(button => {
+    const active = button.dataset.ipaChoice === font;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  if (save) {
+    try { localStorage.setItem('shadow_ipa', font); } catch (_) {}
+  }
+}
+
+const POS_LABELS = {
+  noun: 'noun n 名词', verb: 'verb v vi vt aux 动词',
+  adjective: 'adjective adj 形容词', adverb: 'adverb adv 副词',
+  preposition: 'preposition prep 介词', conjunction: 'conjunction conj 连词',
+  phrase: 'phrase phr 短语', pronoun: 'pronoun pron 代词',
+  other: 'abbr abbreviation article art determiner det number numeral num interjection interj exclamation exclam 感叹词 数词 冠词'
+};
+function vocabDefinition(line) {
+  // Only split explicit labels. Free-form examples and unknown formats stay intact.
+  const m = /^(out of breath|[^\s:：]+(?: (?:verb|phrase|pronoun))?)(?:\s*[:：]\s*|\s+)(.+)$/i.exec(line);
+  if (!m) return null;
+  let label = m[1].toLowerCase().replace(/\./g, '');
+  if (label === 'out of breath') label = 'phrase';
+  if (label === 'phrasal') label = 'phrasal verb';
+  if (label === 'modal') label = 'modal verb';
+  const parts = label.split('/');
+  const types = parts.map(p => {
+    if (p === 'possessive pronoun') return 'pronoun';
+    if (p === 'verb（过去分词）') return 'verb';
+    if (/^(phrasal|modal|auxiliary) verb$/.test(p)) return 'verb';
+    if (/^(noun|verb|adverb|adjective|preposition|prepositional) phrase$/.test(p)) return 'phrase';
+    return Object.keys(POS_LABELS).find(key => POS_LABELS[key].split(' ').includes(p));
+  });
+  if (types.some(t => !t)) return null;
+  const meaning = m[2].replace(/\s+(?:\[Oxford(?:, adapted)?\]|\*)$/, '');
+  return '<div class="v-meaning"><span class="v-pos pos-' + types[0] + '">' +
+    escHtml(label) + '</span><div class="v-def">' + escHtml(meaning) + '</div></div>';
+}
+
+function vocabHeading(line) {
+  const match = /^(.*?)\s+([/\[][\s\S]*[/\]](?:\s*\([^)]*\))?)$/.exec(line);
+  if (!match) return escHtml(line);
+  return escHtml(match[1]) + ' <span class="v-ipa">' + escHtml(match[2]) + '</span>';
+}
+
 function renderVocabBody(raw) {
-  const lines = String(raw).replace(/\r\n?/g, '\n').split('\n');
   const secs = [];
-  let html = '', blank = false;
-  lines.forEach(line => {
-    const t = line.replace(/\s+$/, '');
-    if (!t.trim()) { blank = true; return; }
-    const trimmed = t.trim();
-    const sec = V_SEC_RE.exec(trimmed);
+  let html = '', blank = false, entry = false, phrases = false, structured = false;
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) { blank = true; continue; }
+    const sec = V_SEC_RE.exec(t);
+    const indent = /^\s/.test(line);
     if (sec) {
       const id = 'vsec-' + secs.length;
       secs.push({ id, name: sec[1], count: 0 });
-      html += `<div class="v-sec" id="${id}">${escHtml(sec[1])}</div>`;
-    } else if (/^[ \t\u3000]/.test(t)) {
-      html += `<div class="v-sub">${escHtml(trimmed)}</div>`;
-    } else if (V_HEAD_RE.test(trimmed)) {
+      html += '<div class="v-sec" id="' + id + '">' + escHtml(sec[1]) + '</div>';
+      entry = false;
+      phrases = /^(?:Phrases in context|常用短语)$/i.test(sec[1]);
+    } else if (!indent && V_HEAD_RE.test(t)) {
       if (secs.length) secs[secs.length - 1].count++;
-      html += `<div class="v-head">${escHtml(trimmed)}</div>`;
+      html += '<div class="v-head">' + vocabHeading(t) + '</div>';
+      entry = true;
+    } else if (indent && structured && /^(?:(?:Unmarked definitions|Definitions): Longman |Oxford: Oxford Advanced |Phrase examples: NCEStudyFree|\* Supplementary explanation\.|词汇笔记来源：NCEStudyFree)/.test(t)) {
+      continue;
     } else {
-      html += `<div class="v-line${blank && html ? ' gap' : ''}">${escHtml(trimmed)}</div>`;
+      const def = entry && !phrases ? vocabDefinition(t) : null;
+      if (def) {
+        html += def;
+        structured = true;
+      } else if (indent) {
+        html += '<div class="v-sub">' + escHtml(t) + '</div>';
+      } else {
+        html += '<div class="v-line' + (blank && html ? ' gap' : '') + '">' + escHtml(t) + '</div>';
+      }
     }
     blank = false;
-  });
+  }
   return { html, secs };
 }
 
@@ -314,6 +372,9 @@ function onRecordStartTexts() {
 }
 
 function setupTexts() {
+  let font;
+  try { font = localStorage.getItem('shadow_ipa'); } catch (_) {}
+  setIpaFont(font, false);
   // 播放进度 → 歌词高亮
   const audio = document.getElementById('audio');
   audio.addEventListener('timeupdate', () => syncLyricsHighlight(false));

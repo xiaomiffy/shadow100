@@ -1009,3 +1009,37 @@ select:focus-visible,
   border-radius: var(--radius-s); font-size: 15px; font-weight: 700; cursor: pointer; margin-bottom: 12px;
 }
 #btn-zip-import:disabled { background: var(--surface-3); color: var(--text-faint); cursor: default; }
+
+/* IPA families: use the local dictionary fonts when available. */
+@font-face { font-family: IpaSans; src: url(noto-sans-latin.woff2); }
+@font-face { font-family: IpaSansExt; src: url(noto-sans-latin-ext.woff2); }
+@font-face { font-family: IpaSansGreek; src: url(noto-sans-greek.woff2); }
+@font-face { font-family: IpaSerif; src: url(tinos-latin.woff2); }
+@font-face { font-family: IpaSerifExt; src: url(tinos-latin-ext.woff2); }
+@font-face { font-family: IpaSerifGreek; src: url(tinos-greek.woff2); }
+:root {
+  --ipa-sans: "Lucida Sans Unicode", "Lucida Grande", IpaSans, IpaSansExt, IpaSansGreek, sans-serif;
+  --ipa-serif: "Times New Roman", IpaSerif, IpaSerifExt, IpaSerifGreek, serif;
+}
+.ipa-sample { font-size: 21px; line-height: 1.5; }
+.ipa-sample, .v-ipa { font-family: var(--ipa-sans); font-weight: 400; }
+[data-ipa-choice="longman"] .ipa-sample, :root[data-ipa="longman"] .v-ipa { font-family: var(--ipa-serif); }
+.v-head { font-size: calc(var(--ts) * 1.1); line-height: 1.4; margin-top: 0; }
+.v-meaning + .v-head, .v-sub + .v-head, .v-line + .v-head { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 16px; }
+.v-ipa { display: inline-block; max-width: 100%; color: var(--text-dim); font-size: calc(var(--ts) * .8 + 1px); }
+.v-pos {
+  display: inline-block; border-radius: 6px; padding: 2px 8px;
+  font-size: calc(var(--ts) * .45 + 4px); font-weight: 600; line-height: 1.45;
+  color: var(--tag-dark, #c5cedf); background: var(--tint, #8691aa26);
+}
+:root[data-theme="light"] .v-pos { color: var(--tag-light, #394769); }
+.pos-noun { --tag-dark:#93c5fd; --tag-light:#174b99; --tint:rgba(59,130,246,.16); }
+.pos-verb { --tag-dark:#81e5ae; --tag-light:#09603b; --tint:rgba(34,197,94,.14); }
+.pos-adjective { --tag-dark:#ffc286; --tag-light:#914008; --tint:rgba(249,115,22,.14); }
+.pos-adverb { --tag-dark:#d2b5ff; --tag-light:#653398; --tint:rgba(167,100,245,.15); }
+.pos-preposition { --tag-dark:#f7d867; --tag-light:#705000; --tint:rgba(236,192,42,.16); }
+.pos-conjunction { --tag-dark:#ffa9ce; --tag-light:#95215b; --tint:rgba(236,72,153,.14); }
+.pos-phrase { --tag-dark:#78e6ee; --tag-light:#086374; --tint:rgba(6,182,212,.14); }
+.pos-pronoun { --tag-dark:#b8c2ff; --tag-light:#4338a0; --tint:rgba(99,102,241,.15); }
+.v-meaning { margin-top: 6px; }
+.v-def { color:var(--text); line-height:1.6; margin-top:5px; font-size:calc(var(--ts) * .75 + 2px); overflow-wrap:break-word; }

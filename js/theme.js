@@ -12,7 +12,7 @@ function getTheme() {
 
 function updateThemeUI() {
   const cur = getTheme();
-  document.querySelectorAll('.theme-opt').forEach(b => {
+  document.querySelectorAll('.theme-opt[data-theme]').forEach(b => {
     b.classList.toggle('active', b.dataset.theme === cur);
   });
 }
