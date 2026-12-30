@@ -5,15 +5,15 @@
 
 // ★★★ 上架前请把下面三项填好 ★★★
 const LEGAL = {
-  DEVELOPER_NAME: '叶赛文',                // 开发者/主体名称（与小米开发者账号、软著、备案主体保持一致）
-  CONTACT_EMAIL: 'yesaiwen985@qq.com',     // 联系邮箱
+  DEVELOPER_NAME: 'xiaomiffy（离线分支，原作者叶赛文）',                // 开发者/主体名称（与小米开发者账号、软著、备案主体保持一致）
+  CONTACT_EMAIL: '',     // 联系邮箱
   ICP_NUMBER: '',      // APP 备案号，如：京ICP备12345678号-2A。备案通过前留空（留空则不显示）
-  POLICY_DATE: '2026年12月11日',
+  POLICY_DATE: '2026年12月30日',
   POLICY_VERSION: 1    // 政策内容有实质修改时 +1，所有用户会被重新询问一次
 };
 
 const PRIVACY_KEY = 'shadow_privacy_agreed';
-const ICP_URL = 'https://beian.miit.gov.cn/';
+const ICP_URL = '#';
 
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, c => (
@@ -37,7 +37,7 @@ function privacyHtml() {
       p: [
         `本政策适用于安卓应用「影子100」（包名 com.shadow.english，当前版本 v${escHtml(ver)}）。`,
         `开发者：${legalField(LEGAL.DEVELOPER_NAME)}`,
-        `联系邮箱：${legalField(LEGAL.CONTACT_EMAIL)}`
+        `维护仓库：github.com/xiaomiffy/shadow100`
       ]
     },
     {
@@ -64,7 +64,7 @@ function privacyHtml() {
         '<b>麦克风（RECORD_AUDIO）</b>：仅在你第一次点击“开始录音”时申请，用于录制你的跟读练习。拒绝或关闭该权限后，你仍可播放音频、查看记录和统计，只是不能录音。',
         '<b>文件选择与导出</b>：导入音频、生词或歌词文本时，由你通过系统选择器选择文件或文件夹，应用只访问你选中的内容，不会扫描其他文件。导出录音或备份时，文件保存到手机“下载/影子100”目录。',
         '<b>屏幕常亮</b>：录音期间保持屏幕常亮，避免息屏中断录音，录音结束后自动恢复。该功能无需额外权限。',
-        '<b>网络（INTERNET）</b>：本应用所有功能都可以离线使用，不会上传任何数据。该权限由应用运行框架声明；只有当你点击备案号链接时，才会由系统浏览器打开网页。',
+        '<b>网络</b>：本离线版不申请联网权限，关闭系统自动备份。手动导出的文件保存在应用外，卸载后仍会保留。备份不含课程原音，请另存原文件。',
         '<b>音频设置（MODIFY_AUDIO_SETTINGS）</b>：用于录音与播放时的音频通道协调。'
       ]
     },
@@ -97,7 +97,7 @@ function privacyHtml() {
     },
     {
       h: '九、联系我们',
-      p: [`如对本政策有任何疑问，请联系开发者 ${legalField(LEGAL.DEVELOPER_NAME)}：邮箱 ${legalField(LEGAL.CONTACT_EMAIL)}。`]
+      p: [`离线版由 xiaomiffy 个人维护。反馈问题时，请勿公开上传录音或备份。`]
     }
   ];
 

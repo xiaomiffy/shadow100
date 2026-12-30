@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">影子100</string>
-    <string name="title_activity_main">影子100</string>
-    <string name="package_name">com.shadow.english</string>
-    <string name="custom_url_scheme">com.shadow.english</string>
+    <string name="app_name">影子100 离线版</string>
+    <string name="title_activity_main">影子100 离线版</string>
+    <string name="package_name">io.github.xiaomiffy.shadow100.offline</string>
+    <string name="custom_url_scheme">io.github.xiaomiffy.shadow100.offline</string>
 </resources>

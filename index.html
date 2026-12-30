@@ -2,9 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src 'self' blob: data:; img-src 'self' blob: data:; connect-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#0a0e16">
-  <title>影子100 · 熟读成诵</title>
+  <title>影子100 离线版 · 熟读成诵</title>
   <script>try{if(localStorage.getItem('shadow_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(e){}</script>
   <link rel="stylesheet" href="./css/style.css">
 </head>
@@ -33,7 +34,7 @@
         <button class="btn-big" onclick="openSettings()">⚙️ 设置</button>
         <p class="home-footnote">欢迎关注公众号：叶赛文，一起影子练习100遍</p>
         <p class="home-links"><a href="#" onclick="openPrivacy(); return false;">《隐私政策》</a></p>
-        <p class="icp" id="icp-line" style="display:none"><a id="icp-link" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener"></a></p>
+        <p class="icp" id="icp-line" style="display:none"><a id="icp-link" href="#" target="_blank" rel="noopener"></a></p>
         <p class="app-version" id="app-version"></p>
       </div>
     </div>

@@ -109,8 +109,11 @@ public class NativeUtils extends Plugin {
         bridge.execute(() -> {
             String filename = call.getString("filename");
             String mime = call.getString("mimeType");
-            if (filename == null || filename.trim().isEmpty()) {
-                call.reject("缺少文件名");
+            if (filename == null || filename.trim().isEmpty()
+                    || filename.contains("/") || filename.contains("\\")
+                    || filename.equals(".") || filename.equals("..")
+                    || filename.chars().anyMatch(Character::isISOControl)) {
+                call.reject("导出文件名无效");
                 return;
             }
             if (mime == null || mime.isEmpty()) mime = "application/octet-stream";

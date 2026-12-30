@@ -1,5 +1,6 @@
 {
-  "appId": "com.shadow.english",
-  "appName": "影子100",
+  "appId": "io.github.xiaomiffy.shadow100.offline",
+  "appName": "影子100 离线版",
+  "android": { "webContentsDebuggingEnabled": false, "allowMixedContent": false },
   "webDir": "www"
 }
