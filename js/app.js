@@ -5,7 +5,7 @@
 
 const TARGET = 100;
 const DEFAULT_CATEGORY = '新概念英语';
-const APP_VERSION = '3.32-offline.3'; // 每次发新版就改这一处，首页底部会自动显示
+const APP_VERSION = '3.32-offline.4'; // 每次发新版就改这一处，首页底部会自动显示
 
 let currentCategory = null;
 let currentLesson = null;
