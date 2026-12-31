@@ -30,8 +30,10 @@ async function init() {
   applySpeed();
   setupSentenceLoop();
   setupABLoop();
+  setupAlternate();
   updateLoopUI();
   updateABUI();
+  updateAltUI();
   const vEl = document.getElementById('app-version');
   if (vEl) vEl.textContent = `影子100 v${APP_VERSION}`;
   const sv = document.getElementById('settings-version');
@@ -173,6 +175,7 @@ function toggleSentenceLoop() {
   const audio = document.getElementById('audio');
   loopDone = 0;
   if (sentenceLoopOn) {
+    if (altOn) stopAlternate();                          // 交替播放与循环互斥
     if (abLoopOn) { abLoopOn = false; stopABWatch(); }   // 两种循环互斥
     loopIndex = -1;
     syncLoopTarget();
@@ -400,6 +403,7 @@ function toggleABLoop() {
     return;
   }
   if (sentenceLoopOn) stopSentenceLoop();   // 两种循环互斥
+  if (altOn) stopAlternate();               // 交替播放与区间循环互斥
   const audio = document.getElementById('audio');
   abHint = '';
   abLoopOn = true;
@@ -472,6 +476,162 @@ function setupABLoop() {
     audio.currentTime = abA;
     abPrevTime = abA;
     Promise.resolve(audio.play()).catch(() => {});
+  });
+}
+
+// ========== 原声 ⇄ 我的录音 交替播放 ==========
+// 一键开始：原声播完自动播最新一条录音，录音播完再回到原声，循环往复，直到再点一次停止。
+// 只从「原声」开始；开始时会切回原声，并停掉单句循环 / A-B 区间 / 录音列表播放。
+// 录音阶段歌词不同步（isAltRecordPhase() 为 true），录音期间按钮置灰。
+let altOn = false;
+let altPhase = '';         // '' | 'original' | 'record'
+let altRecId = null;       // 正在播的录音 id
+let altRecAttempt = 0;     // 正在播的录音是第几次
+let altRowId = null;       // 当前高亮（借用录音列表播放样式）的录音 id
+let altBusy = false;       // 正在启动（查录音是异步的），防止连点
+
+function isAltRecordPhase() { return altOn && altPhase === 'record'; }
+
+function updateAltRowUI() {
+  if (altRowId) {
+    const row = document.getElementById(`rec-${altRowId}`);
+    if (row) row.classList.remove('playing');
+    const b = document.getElementById(`play-btn-${altRowId}`);
+    if (b) { b.textContent = '▶'; b.classList.remove('playing'); }
+    altRowId = null;
+  }
+  if (altOn && altPhase === 'record' && altRecId) {
+    altRowId = altRecId;
+    const row = document.getElementById(`rec-${altRecId}`);
+    if (row) row.classList.add('playing');
+    const b = document.getElementById(`play-btn-${altRecId}`);
+    if (b) { b.textContent = '⏸'; b.classList.add('playing'); }
+  }
+}
+
+function updateAltUI() {
+  const btn = document.getElementById('btn-alternate');
+  if (!btn) return;
+  const recording = !!isRecording;
+  btn.classList.toggle('active', altOn);
+  btn.setAttribute('aria-pressed', String(altOn));
+  btn.disabled = recording;
+  btn.textContent = altOn ? '⏹ 停止交替' : '🔁 原声 ⇄ 我的上一次';
+  const status = document.getElementById('alt-status');
+  if (status) {
+    status.classList.toggle('hidden', !altOn);
+    if (altOn) {
+      const audio = document.getElementById('audio');
+      const paused = !audio || audio.paused;
+      const where = altPhase === 'record'
+        ? (altRecAttempt ? `我的第${altRecAttempt}次练习` : '我的录音')
+        : '原声';
+      const next = altPhase === 'record' ? '播完回到原声' : '播完切到我的录音';
+      status.textContent = `交替播放（${paused ? '已暂停' : '播放中'}）：${where} · ${next}`;
+    }
+  }
+  updateAltRowUI();
+}
+
+// 切到原声阶段：载入原声并从头播放
+function startAltOriginalPhase() {
+  if (!altOn || !currentLesson) return;
+  const audio = document.getElementById('audio');
+  altPhase = 'original';
+  altRecId = null;
+  altRecAttempt = 0;
+  loadOriginalAudio();
+  applySpeed();
+  try { audio.currentTime = 0; } catch (e) {}
+  updateAltUI();
+  if (typeof renderTextPanel === 'function') renderTextPanel();
+  Promise.resolve(audio.play()).catch(() => {});
+}
+
+// 切到录音阶段：取最新一条有音频的录音，从头播放
+async function startAltRecordPhase() {
+  if (!altOn || !currentLesson) return;
+  const audio = document.getElementById('audio');
+  altPhase = 'record';
+  altRecId = null;
+  altRecAttempt = 0;
+  updateAltUI();
+  const records = await getRecordsByLesson(currentLesson.id);
+  if (!altOn || altPhase !== 'record') return;   // 加载期间用户已停止
+  const rec = records.filter(r => r.blob instanceof Blob).sort((a, b) => b.time - a.time)[0];
+  if (!rec) {
+    stopAlternate();
+    alert('这一课已经没有可以播放的录音，交替播放已停止。');
+    return;
+  }
+  altRecId = rec.id;
+  altRecAttempt = rec.attempt;
+  setAudioBlobSrc(rec.blob);
+  applySpeed();
+  try { audio.currentTime = 0; } catch (e) {}
+  updateAltUI();
+  if (typeof renderTextPanel === 'function') renderTextPanel();
+  Promise.resolve(audio.play()).catch(() => {});
+}
+
+async function toggleAlternate() {
+  if (isRecording || altBusy) return;
+  if (altOn) { stopAlternate(); return; }
+  if (!currentLesson) return;
+  if (!hasPlayableAudio(currentLesson)) {
+    alert('这一课还没有可播放的原声，无法交替播放。\n请先导入语音。');
+    return;
+  }
+  altBusy = true;
+  try {
+    const records = await getRecordsByLesson(currentLesson.id);
+    if (!records.some(r => r.blob instanceof Blob)) {
+      alert('还没有可以播放的录音。\n先点「● 开始录音」录一遍，就能和原声交替播放对比了。\n（已导出释放空间的录音不能再播放）');
+      return;
+    }
+    if (altOn) return;
+    stopPlayback();                       // 停掉录音列表里的播放
+    if (sentenceLoopOn) stopSentenceLoop();
+    if (abLoopOn) { abLoopOn = false; stopABWatch(); updateABUI(); }
+    if (shadowMode !== 'original') {
+      shadowMode = 'original';
+      await applyShadowSource();          // 载入原声（同时更新跟读按钮）
+      if (altOn) return;
+    }
+    altOn = true;
+    startAltOriginalPhase();
+  } finally {
+    altBusy = false;
+  }
+}
+
+// 停止交替播放。keepSource=true 时不恢复音频源（换课时调用，新课会自己载入）
+function stopAlternate(keepSource) {
+  if (!altOn && !altPhase) return;
+  const wasRecord = altPhase === 'record';
+  altOn = false;
+  altPhase = '';
+  altRecId = null;
+  altRecAttempt = 0;
+  const audio = document.getElementById('audio');
+  if (audio) { try { audio.pause(); } catch (e) {} }
+  if (!keepSource && wasRecord && currentLesson && shadowMode === 'original') {
+    loadOriginalAudio();                  // 从录音阶段退出：主播放器恢复原声
+    applySpeed();
+  }
+  updateAltUI();
+  if (typeof renderTextPanel === 'function') renderTextPanel();
+}
+
+function setupAlternate() {
+  const audio = document.getElementById('audio');
+  if (!audio) return;
+  audio.addEventListener('play', updateAltUI);
+  audio.addEventListener('pause', updateAltUI);
+  audio.addEventListener('ended', () => {
+    if (!altOn || isRecording) return;
+    if (altPhase === 'original') startAltRecordPhase();
+    else if (altPhase === 'record') startAltOriginalPhase();
   });
 }
 
@@ -559,6 +719,7 @@ function updateShadowUI() {
 
 async function setShadowMode(mode) {
   if (isRecording) return;           // 录音中不允许换母本
+  if (altOn) stopAlternate();
   stopPlayback();
   if (mode === 'last') {
     const records = await getRecordsByLesson(currentLesson.id);
@@ -573,6 +734,7 @@ async function setShadowMode(mode) {
 
 async function pickShadow(id) {
   if (isRecording) return;
+  if (altOn) stopAlternate();
   stopPlayback();
   shadowMode = 'pick';
   shadowRecId = id;
@@ -606,9 +768,10 @@ function getLastLesson(categoryId, lessonIds) {
   return null;
 }
 
-function goHome() { clearABLoop(); showView('home'); renderHome(); }
+function goHome() { stopAlternate(); clearABLoop(); showView('home'); renderHome(); }
 
 function goCategory() {
+  stopAlternate();
   clearABLoop();
   if (currentCategory) {
     showView('category');
@@ -832,6 +995,7 @@ async function delCategory(catId) {
 async function openPractice(id) {
   currentLesson = await getLesson(id);
   if (!currentLesson) return;
+  stopAlternate(true);   // 换课停止交替播放（不恢复旧课音频源）
 
   setLastLesson(id, currentLesson.categoryId); // 记住这个文件夹里最近读的一篇，方便下次快速找到
   showAllRecords = false; // 每次进入课程都先收起，只看最近几条
@@ -864,6 +1028,7 @@ async function openPractice(id) {
   updateShadowUI();
   updateLoopUI();
   updateABUI();
+  updateAltUI();
   showView('practice');
 }
 
@@ -886,6 +1051,7 @@ async function renderPractice() {
   if (records.length === 0) {
     list.innerHTML = '<p style="text-align:center;color:#64748b;padding:20px;">还没有录音</p>';
     toggleBtn.style.display = 'none';
+    updateAltRowUI();
     return;
   }
 
@@ -922,6 +1088,7 @@ async function renderPractice() {
   } else {
     toggleBtn.style.display = 'none';
   }
+  updateAltRowUI();   // 列表重绘后恢复交替播放的高亮
 }
 
 function toggleRecordsView() {
@@ -943,6 +1110,8 @@ async function toggleRecord() {
     if (!confirm('录音需要使用麦克风。\n仅用于录制你的跟读练习，录音只保存在本机，不会上传。\n\n点“确定”后，系统会请求麦克风权限。')) return;
     try { localStorage.setItem('shadow_mic_explained', '1'); } catch (e) {}
   }
+
+  if (altOn) stopAlternate();   // 录音与交替播放互斥
 
   try {
     // 回声消除：只录人声，去掉扬声器播的原声（解决断断续续）
@@ -1006,6 +1175,7 @@ async function toggleRecord() {
     stopABWatch();       // A-B 循环同样暂停
     updateLoopUI();
     updateABUI();
+    updateAltUI();       // 录音期间交替按钮置灰
 
     // 录音期间保持屏幕常亮（防止约1分钟息屏把录音掐断）
     const nat = getNativeUtils();
@@ -1056,6 +1226,7 @@ function stopRecord() {
     if (recordAutoStopTimer) { clearTimeout(recordAutoStopTimer); recordAutoStopTimer = null; }
     updateLoopUI();      // 录音结束后恢复单句循环按钮
     updateABUI();        // 恢复 A-B 区间按钮
+    updateAltUI();       // 恢复交替播放按钮
 
     document.getElementById('btn-record').textContent = '● 开始录音';
     document.getElementById('btn-record').classList.remove('recording');
@@ -1144,6 +1315,7 @@ function stopPlayback() {
 }
 
 async function togglePlayRecord(id) {
+  if (altOn) stopAlternate();   // 手动播放某条录音：停止交替
   // 正在播放的就是它 -> 停止
   if (playingId === id) {
     stopPlayback();
@@ -1190,6 +1362,7 @@ async function downloadRecord(id) {
 
 async function delRecord(id) {
   if (!confirm('确定删除？')) return;
+  if (altOn) stopAlternate();
   await deleteRecord(id);
   if (shadowMode !== 'original') await applyShadowSource();   // 母本被删则自动回退
   await renderPractice();
@@ -1439,6 +1612,8 @@ async function exportRecordingsAndFree() {
     `将导出为音频文件保存到手机，并从App内删除这些音频数据以释放空间。\n` +
     `练习次数、时长、打卡天数等统计记录不会受影响，仍然完整保留。\n\n确定继续？`
   )) return;
+
+  if (altOn) stopAlternate();   // 导出释放空间前先停掉交替播放
 
   const btn = document.getElementById('btn-export-recordings');
   const originalText = btn ? btn.textContent : '';

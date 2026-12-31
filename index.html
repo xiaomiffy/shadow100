@@ -134,6 +134,13 @@
             </div>
           </div>
           <div class="speed-row">
+            <span class="speed-label">交替</span>
+            <div class="alt-bar">
+              <button id="btn-alternate" onclick="toggleAlternate()" aria-pressed="false" title="原声播完自动播我的上一次录音，播完再回到原声">🔁 原声 ⇄ 我的上一次</button>
+            </div>
+          </div>
+          <div id="alt-status" class="alt-status hidden"></div>
+          <div class="speed-row">
             <span class="speed-label">循环</span>
             <div class="loop-bar">
               <button id="btn-loop" onclick="toggleSentenceLoop()" aria-pressed="false">🔂 单句循环</button>

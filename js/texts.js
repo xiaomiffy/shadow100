@@ -153,6 +153,13 @@ function jumpVocabSec(id) {
   if (body && el) body.scrollTo({ top: Math.max(0, el.offsetTop - 6), behavior: 'smooth' });
 }
 
+// 歌词能否跟随主音频（跟读自己的录音 / 交替播放录音阶段时不同步）
+function lyricsFollowsAudio() {
+  if (shadowMode !== 'original') return false;
+  if (typeof isAltRecordPhase === 'function' && isAltRecordPhase()) return false;
+  return true;
+}
+
 function renderLyricsBody() {
   const lyr = getLessonLyrics();
   if (!lyr) return '';
@@ -163,7 +170,7 @@ function renderLyricsBody() {
   if (shadowMode !== 'original') {
     html += '<div class="lrc-note">正在跟读你自己的录音，歌词不同步，仅供阅读。</div>';
   }
-  const clickable = shadowMode === 'original';   // 跟读自己录音时歌词不同步，不可点跳
+  const clickable = lyricsFollowsAudio();   // 跟读录音 / 交替播放录音时不可点跳
   html += lyr.head.map(t => `<div class="lrc-head">${escHtml(t)}</div>`).join('');
   html += lyr.entries.map((e, i) =>
     `<div class="lrc-line${clickable ? ' clickable' : ''}" data-i="${i}"${clickable ? ' role="button" title="跳到这一句"' : ''}>${escHtml(e.text)}`
@@ -186,7 +193,7 @@ function getLessonLyrics() {
 
 // 点歌词某一句：跳到该句起点（暂停时只跳转并高亮，播放时继续播；录音中同样生效）
 function seekToLyricLine(i) {
-  if (shadowMode !== 'original' || !curLyrics || !curLyrics.synced) return;
+  if (!lyricsFollowsAudio() || !curLyrics || !curLyrics.synced) return;
   const entry = curLyrics.entries[i];
   if (!entry || !hasPlayableAudio(currentLesson)) return;
   const audio = document.getElementById('audio');
@@ -202,7 +209,7 @@ function syncLyricsHighlight(force) {
   if (!body) return;
   const audio = document.getElementById('audio');
   let idx = -1;
-  if (shadowMode === 'original') {
+  if (lyricsFollowsAudio()) {
     idx = lyricIndexAt(curLyrics.entries, audio.currentTime || 0);
     // 单句循环时高亮锁定在循环句上，不让 0.25 秒提前量跳到下一句
     if (typeof currentLoopIndex === 'function') {
@@ -257,7 +264,8 @@ function renderTextPanel() {
 
   const def = TEXT_TABS[activeTextTab];
   const raw = lessonText(def.field);
-  const key = [activeTextTab, currentLesson.id, raw.length, raw.slice(0, 24), shadowMode].join('|');
+  const altLock = (typeof isAltRecordPhase === 'function' && isAltRecordPhase()) ? 'alt-rec' : '';
+  const key = [activeTextTab, currentLesson.id, raw.length, raw.slice(0, 24), shadowMode, altLock].join('|');
   if (panelKey === key && panel.style.display === 'block') return;   // 内容没变：保持现状（含滚动位置）
   let body, chips = '';
   if (!raw.trim()) {
