@@ -29,7 +29,9 @@ async function init() {
   if (audioEl) audioEl.addEventListener('loadedmetadata', applySpeed);
   applySpeed();
   setupSentenceLoop();
+  setupABLoop();
   updateLoopUI();
+  updateABUI();
   const vEl = document.getElementById('app-version');
   if (vEl) vEl.textContent = `影子100 v${APP_VERSION}`;
   const sv = document.getElementById('settings-version');
@@ -171,6 +173,7 @@ function toggleSentenceLoop() {
   const audio = document.getElementById('audio');
   loopDone = 0;
   if (sentenceLoopOn) {
+    if (abLoopOn) { abLoopOn = false; stopABWatch(); }   // 两种循环互斥
     loopIndex = -1;
     syncLoopTarget();
     if (audio && !audio.paused) startLoopWatch();
@@ -178,6 +181,7 @@ function toggleSentenceLoop() {
     stopLoopWatch();
   }
   updateLoopUI();
+  updateABUI();
 }
 
 // 点歌词某一句（seekToLyricLine 调用）：循环对象立即换到这一句并重新计数
@@ -224,16 +228,21 @@ function tickSentenceLoop() {
   }
 }
 
-// 播满设定次数且已是最后一句：停止播放并关闭循环（按钮恢复未开启）
-function finishSentenceLoop() {
+// 关闭单句循环（不清音频进度）
+function stopSentenceLoop() {
   stopLoopWatch();
   sentenceLoopOn = false;
   loopIndex = -1;
   loopDone = 0;
   try { localStorage.setItem(LOOP_KEY, '0'); } catch (e) {}
+  updateLoopUI();
+}
+
+// 播满设定次数且已是最后一句：停止播放并关闭循环（按钮恢复未开启）
+function finishSentenceLoop() {
+  stopSentenceLoop();
   const audio = document.getElementById('audio');
   if (audio && !audio.paused) audio.pause();
-  updateLoopUI();
 }
 
 function setupSentenceLoop() {
@@ -274,6 +283,194 @@ function setupSentenceLoop() {
     audio.currentTime = decision.time;
     loopPrevTime = decision.time;
     updateLoopUI();
+    Promise.resolve(audio.play()).catch(() => {});
+  });
+}
+
+// ========== A-B 区间循环：在起点 A 和终点 B 之间反复播放 ==========
+// 用法：播放到目标位置时点「A 起点」和「B 终点」，再点「A-B」开始循环。
+// 只对「原声」生效；与单句循环互斥（开一个会自动关掉另一个）。
+// 换课时清空；切到跟读自己的录音时清空；录音期间暂停并置灰。
+let abLoopOn = false;
+let abA = null;            // 起点（秒，一位小数）
+let abB = null;            // 终点（秒，一位小数）
+let abHint = '';           // 操作提示（如终点早于起点）
+let abPrevTime = 0;        // 上一次检查时的播放位置
+let abTimer = null;        // 播放中的区间检查（40ms 一次）
+
+function fmtABSec(t) {
+  if (!Number.isFinite(t)) return '--';
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
+  return `${m}:${s.toFixed(1).padStart(4, '0')}`;
+}
+
+function stopABWatch() {
+  if (abTimer) { clearInterval(abTimer); abTimer = null; }
+}
+
+function resetABState() {
+  abLoopOn = false;
+  abA = null;
+  abB = null;
+  abHint = '';
+  stopABWatch();
+}
+
+function abStatusText() {
+  if (abHint) return abHint;
+  const hasA = Number.isFinite(abA), hasB = Number.isFinite(abB);
+  if (!hasA && !hasB) return '播放到目标位置，点「A 起点」「B 终点」，再点「A-B」循环';
+  if (hasA && !hasB) return `起点 A ${fmtABSec(abA)} · 再点「B 终点」`;
+  if (!hasA && hasB) return `终点 B ${fmtABSec(abB)} · 再点「A 起点」`;
+  if (!abRangeValid(abA, abB)) return '终点 B 需要晚于起点 A';
+  const len = (abB - abA).toFixed(1);
+  return abLoopOn
+    ? `循环中：${fmtABSec(abA)} → ${fmtABSec(abB)}（${len} 秒）`
+    : `A ${fmtABSec(abA)} → B ${fmtABSec(abB)}（${len} 秒）`;
+}
+
+function updateABUI() {
+  const aBtn = document.getElementById('btn-ab-a');
+  if (!aBtn) return;
+  const bBtn = document.getElementById('btn-ab-b');
+  const lBtn = document.getElementById('btn-ab-loop');
+  const cBtn = document.getElementById('btn-ab-clear');
+  const status = document.getElementById('ab-status');
+  const locked = !!isRecording || shadowMode !== 'original';
+  aBtn.textContent = Number.isFinite(abA) ? `A ${fmtABSec(abA)}` : 'A 起点';
+  bBtn.textContent = Number.isFinite(abB) ? `B ${fmtABSec(abB)}` : 'B 终点';
+  aBtn.classList.toggle('set', Number.isFinite(abA));
+  bBtn.classList.toggle('set', Number.isFinite(abB));
+  aBtn.disabled = locked;
+  bBtn.disabled = locked;
+  const valid = abRangeValid(abA, abB);
+  lBtn.disabled = locked || !valid;
+  lBtn.classList.toggle('active', abLoopOn);
+  lBtn.setAttribute('aria-pressed', String(abLoopOn));
+  lBtn.textContent = abLoopOn ? '🔁 循环中' : '🔁 A-B';
+  if (cBtn) {
+    cBtn.disabled = !!isRecording || (!Number.isFinite(abA) && !Number.isFinite(abB) && !abLoopOn);
+  }
+  if (status) status.textContent = abStatusText();
+}
+
+// 记录当前播放位置为 A 或 B
+function setABPoint(which) {
+  if (isRecording || shadowMode !== 'original') return;
+  if (!hasPlayableAudio(currentLesson)) {
+    alert('这一课还没有可播放的语音，无法设置 A-B 区间。');
+    return;
+  }
+  const audio = document.getElementById('audio');
+  const t = Math.max(0, Math.round((audio.currentTime || 0) * 10) / 10);
+  abHint = '';
+  if (which === 'a') {
+    abA = t;
+    if (Number.isFinite(abB) && !abRangeValid(abA, abB)) abB = null;  // 起点跑到终点后面：终点作废
+    if (!abRangeValid(abA, abB) && abLoopOn) { abLoopOn = false; stopABWatch(); }
+  } else if (which === 'b') {
+    if (Number.isFinite(abA) && t <= abA) {
+      abHint = `终点 B 需要晚于起点 A（${fmtABSec(abA)}）`;
+      updateABUI();
+      return;
+    }
+    abB = t;
+  } else {
+    return;
+  }
+  abPrevTime = audio.currentTime || 0;
+  updateABUI();
+}
+
+function toggleABLoop() {
+  if (isRecording || shadowMode !== 'original') return;
+  if (abLoopOn) {
+    abLoopOn = false;
+    stopABWatch();
+    updateABUI();
+    return;
+  }
+  if (!hasPlayableAudio(currentLesson)) {
+    alert('这一课还没有可播放的语音，无法使用 A-B 循环。');
+    return;
+  }
+  if (!abRangeValid(abA, abB)) {
+    alert('A-B 区间循环需要先设置起点 A 和终点 B（终点要晚于起点）。\n播放到想要的位置时，分别点「A 起点」和「B 终点」，再点「A-B」。');
+    return;
+  }
+  if (sentenceLoopOn) stopSentenceLoop();   // 两种循环互斥
+  const audio = document.getElementById('audio');
+  abHint = '';
+  abLoopOn = true;
+  abPrevTime = audio.currentTime || 0;
+  if (abPrevTime < abA || abPrevTime >= abB) {
+    audio.currentTime = abA;
+    abPrevTime = abA;
+  }
+  updateABUI();
+  if (typeof syncLyricsHighlight === 'function') syncLyricsHighlight(true);
+  if (audio.paused) Promise.resolve(audio.play()).catch(() => {});
+  else startABWatch();
+}
+
+function clearABLoop() {
+  resetABState();
+  updateABUI();
+}
+
+function startABWatch() {
+  stopABWatch();
+  if (!abLoopOn || isRecording) return;
+  const audio = document.getElementById('audio');
+  if (!audio || audio.paused) return;
+  abPrevTime = audio.currentTime || 0;
+  abTimer = setInterval(tickABLoop, 40);
+}
+
+function tickABLoop() {
+  if (!abLoopOn || isRecording) return;
+  const audio = document.getElementById('audio');
+  if (!audio || audio.paused || audio.ended) return;
+  if (!abRangeValid(abA, abB)) return;
+  const t = audio.currentTime || 0;
+  const step = abLoopStep(abA, abB, t, abPrevTime);
+  abPrevTime = t;
+  if (step.type === 'loop') {
+    audio.currentTime = step.time;
+    abPrevTime = step.time;
+    if (typeof syncLyricsHighlight === 'function') syncLyricsHighlight(true);
+  }
+}
+
+function setupABLoop() {
+  const audio = document.getElementById('audio');
+  if (!audio) return;
+  audio.addEventListener('play', () => {
+    if (!abLoopOn || isRecording || sentenceLoopOn) return;
+    if (!abRangeValid(abA, abB)) return;
+    startABWatch();
+  });
+  audio.addEventListener('pause', stopABWatch);
+  // 拖动进度条：区间内随意定位；拖到区间外则拉回起点 A
+  audio.addEventListener('seeked', () => {
+    if (!abLoopOn || !abRangeValid(abA, abB)) return;
+    const t = audio.currentTime || 0;
+    if (t < abA - 0.05 || t >= abB) {
+      audio.currentTime = abA;
+      abPrevTime = abA;
+    } else {
+      abPrevTime = t;
+    }
+    if (typeof syncLyricsHighlight === 'function') syncLyricsHighlight(true);
+  });
+  // 终点正好在音频结尾：播完从头（A 点）再来
+  audio.addEventListener('ended', () => {
+    stopABWatch();
+    if (!abLoopOn || isRecording || sentenceLoopOn) return;
+    if (!abRangeValid(abA, abB)) return;
+    audio.currentTime = abA;
+    abPrevTime = abA;
     Promise.resolve(audio.play()).catch(() => {});
   });
 }
@@ -331,8 +528,10 @@ async function applyShadowSource() {
     }
   }
   applySpeed();   // 换 src 后重新套用播放速度
+  if (shadowMode !== 'original') resetABState();   // 跟读自己录音时时间轴不同，区间清空
   updateShadowUI();
   updateLoopUI(); // 跟读自己录音时单句循环暂停（只在原声有效）
+  updateABUI();
 }
 
 function updateShadowUI() {
@@ -407,9 +606,10 @@ function getLastLesson(categoryId, lessonIds) {
   return null;
 }
 
-function goHome() { showView('home'); renderHome(); }
+function goHome() { clearABLoop(); showView('home'); renderHome(); }
 
 function goCategory() {
+  clearABLoop();
   if (currentCategory) {
     showView('category');
     renderCategory();
@@ -656,11 +856,14 @@ async function openPractice(id) {
   stopLoopWatch();
   loopIndex = -1;
   if (sentenceLoopOn) syncLoopTarget();
+  // A-B 区间：换课清空
+  clearABLoop();
 
   await renderPractice();
   renderTextPanel();
   updateShadowUI();
   updateLoopUI();
+  updateABUI();
   showView('practice');
 }
 
@@ -800,7 +1003,9 @@ async function toggleRecord() {
     isRecording = true;
     recordStartTime = Date.now();
     stopLoopWatch();     // 录音期间单句循环暂停：原声要整段播完才能自动停录音
+    stopABWatch();       // A-B 循环同样暂停
     updateLoopUI();
+    updateABUI();
 
     // 录音期间保持屏幕常亮（防止约1分钟息屏把录音掐断）
     const nat = getNativeUtils();
@@ -850,6 +1055,7 @@ function stopRecord() {
     clearInterval(recordTimer);
     if (recordAutoStopTimer) { clearTimeout(recordAutoStopTimer); recordAutoStopTimer = null; }
     updateLoopUI();      // 录音结束后恢复单句循环按钮
+    updateABUI();        // 恢复 A-B 区间按钮
 
     document.getElementById('btn-record').textContent = '● 开始录音';
     document.getElementById('btn-record').classList.remove('recording');

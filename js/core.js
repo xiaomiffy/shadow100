@@ -2,6 +2,7 @@
 // core.js —— 纯逻辑层（无 DOM / 无 IndexedDB / 无全局 UI 状态）
 //   · 歌词解析：parseLyrics / lyricIndexAt / splitInlineBilingual
 //   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
+//   · A-B 区间循环：abRangeValid / abLoopStep
 //   · 文本导入计划：detectTextType / matchLessonForFile / planTextImport ...
 //   · ZIP 导入计划：classifyZipPaths / planZipImport
 //   · 练习统计：dayKey / computeStats
@@ -185,6 +186,32 @@ function nextSentenceLoop(entries, index, done, plays) {
     return { type: 'advance', index: index + 1, time: entries[index + 1].time, done: 0 };
   }
   return { type: 'finish' };
+}
+
+// ==========================================================================
+// A-B 区间循环（在指定的 A、B 两个时间点之间反复播放）
+// ==========================================================================
+const AB_MIN_LEN = 0.3;   // 区间最短长度（秒），太短没有意义
+
+// 区间是否有效：A、B 都是不小于 0 的数字，且 B 至少比 A 晚 0.3 秒
+function abRangeValid(a, b) {
+  return Number.isFinite(a) && Number.isFinite(b) && a >= 0 && b - a >= AB_MIN_LEN;
+}
+
+// A-B 循环的一步判断（纯函数）：
+//   time      当前播放位置
+//   prevTime  上一次检查时的播放位置
+// 返回 { type: 'loop', time: a }  越过 B / 拖到区间外 → 跳回 A
+//      { type: 'none' }           还在区间内
+function abLoopStep(a, b, time, prevTime) {
+  if (!abRangeValid(a, b)) return { type: 'none' };
+  const t = Number.isFinite(time) && time > 0 ? time : 0;
+  const p = Number.isFinite(prevTime) ? prevTime : t;
+  const crossed = p < b - 0.001 && t >= b;   // 连续播放越过终点 B
+  const overshoot = t > b + 0.1;             // 拖动 / 调度抖动导致已超出 B
+  if (crossed || overshoot) return { type: 'loop', time: a };
+  if (t < a - 0.15) return { type: 'loop', time: a };   // 播放位置落在起点之前 → 拉回 A
+  return { type: 'none' };
 }
 
 // ==========================================================================
@@ -404,6 +431,7 @@ if (typeof module !== 'undefined' && module.exports) {
     TEXT_TABS, TEXT_TYPE_NAME,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
     sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,
+    abRangeValid, abLoopStep,
     detectTextType, lessonNumFromName, labelOfLesson, looksLikeLrc,
     stripTypeWords, normKey, buildLessonLookup, matchLessonForFile, planTextImport,
     ZIP_AUDIO_EXT, ZIP_TEXT_EXT, ZIP_MIME,

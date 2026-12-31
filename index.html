@@ -145,6 +145,16 @@
               </div>
             </div>
           </div>
+          <div class="speed-row">
+            <span class="speed-label">区间</span>
+            <div class="ab-bar">
+              <button id="btn-ab-a" onclick="setABPoint('a')" title="把当前播放位置设为起点 A">A 起点</button>
+              <button id="btn-ab-b" onclick="setABPoint('b')" title="把当前播放位置设为终点 B">B 终点</button>
+              <button id="btn-ab-loop" onclick="toggleABLoop()" aria-pressed="false" disabled title="在 A 和 B 之间循环播放">🔁 A-B</button>
+              <button id="btn-ab-clear" onclick="clearABLoop()" title="清除 A-B 区间" aria-label="清除 A-B 区间" disabled>✕</button>
+            </div>
+          </div>
+          <div id="ab-status" class="ab-status">播放到目标位置，点「A 起点」「B 终点」，再点「A-B」循环</div>
           <div id="shadow-now" class="shadow-now hidden"></div>
         </div>
 
