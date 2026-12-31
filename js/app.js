@@ -32,6 +32,7 @@ async function init() {
   setupSentenceLoop();
   setupABLoop();
   setupAlternate();
+  setupMediaKeys();
   setupAutoShadow();
   updateLoopUI();
   updateABUI();
@@ -641,6 +642,88 @@ function setupAlternate() {
   });
 }
 
+// ========== 蓝牙耳机 / 线控媒体键（第 16 项） ==========
+// Android 原生 MediaSession（plugins/MediaKeys.java）收到耳机按键后调用 window.__onMediaKey(action)：
+//   play / pause / toggle → 控制主音频；next / prev → 跳到下一句 / 上一句（按有时轴歌词）
+// 录音、自动跟读、交替播放进行时不抢控制，避免打断这些状态机；断开蓝牙后音频路由由系统自动切回外放。
+function getMediaKeysPlugin() {
+  const cap = window.Capacitor;
+  const plugins = cap && cap.Plugins;
+  return (plugins && plugins.MediaKeys) || null;
+}
+
+// 把当前播放状态与课程名同步给系统（决定按键发给谁，以及通知/锁屏显示什么）
+function syncMediaKeyState() {
+  const plugin = getMediaKeysPlugin();
+  if (!plugin || typeof plugin.setPlayback !== 'function') return;
+  const audio = document.getElementById('audio');
+  const playing = !!(audio && !audio.paused && !audio.ended && currentLesson);
+  const title = currentLesson
+    ? (currentLesson.title || `第${currentLesson.book}册 第${currentLesson.lesson}课`)
+    : '';
+  const subtitle = shadowMode === 'original' ? '原声' : '跟读录音';
+  try {
+    Promise.resolve(plugin.setPlayback({ playing, title, subtitle })).catch(() => {});
+  } catch (e) {}
+}
+
+function mediaKeyBlocked() {
+  return !!isRecording || !!autoShadowOn || !!altOn;
+}
+
+// 切到下一句 / 上一句；到头不动。返回是否真的切了
+function mediaKeyStepSentence(delta) {
+  if (typeof getLessonLyrics !== 'function' || typeof seekToLyricLine !== 'function') return false;
+  if (typeof lyricsFollowsAudio === 'function' && !lyricsFollowsAudio()) return false;
+  const lyr = getLessonLyrics();
+  if (!lyr || !lyr.synced || !lyr.entries || !lyr.entries.length) return false;
+  const audio = document.getElementById('audio');
+  if (!audio) return false;
+  const idx = (typeof currentLoopIndex === 'function' && currentLoopIndex() >= 0)
+    ? currentLoopIndex()
+    : lyricIndexAt(lyr.entries, audio.currentTime || 0);
+  const target = mediaKeyTargetIndex(idx, delta, lyr.entries.length);
+  if (target < 0) return false;
+  seekToLyricLine(target);
+  return true;
+}
+
+// 原生层转过来的耳机按键；返回是否处理了（供调试/测试用）
+function handleMediaKey(action) {
+  if (!currentLesson) return false;
+  const audio = document.getElementById('audio');
+  if (!audio) return false;
+  if (action === 'play' || action === 'pause' || action === 'toggle') {
+    if (mediaKeyBlocked()) return false;
+    if (action === 'toggle') {
+      if (audio.paused) Promise.resolve(audio.play()).catch(() => {});
+      else audio.pause();
+      return true;
+    }
+    if (action === 'play') {
+      if (audio.paused) Promise.resolve(audio.play()).catch(() => {});
+      return true;
+    }
+    if (!audio.paused) audio.pause();
+    return true;
+  }
+  if (action === 'next' || action === 'prev') {
+    if (mediaKeyBlocked()) return false;
+    return mediaKeyStepSentence(action === 'next' ? 1 : -1);
+  }
+  return false;
+}
+
+function setupMediaKeys() {
+  if (window.__mediaKeysSetup) return;
+  window.__mediaKeysSetup = true;
+  window.__onMediaKey = handleMediaKey;   // 原生 MediaKeys 插件通过 evaluateJavascript 调这里
+  const audio = document.getElementById('audio');
+  if (!audio) return;
+  ['play', 'pause', 'ended', 'emptied', 'loadedmetadata'].forEach(ev =>
+    audio.addEventListener(ev, syncMediaKeyState));
+}
+
 // ========== 自动跟读：逐句「播放原声 → 录音 → 回放 → 下一句」 ==========
 // 需要带时间标签的歌词（LRC）和可播放的原声；全程只用原声。
 // 与手动录音、交替播放、单句循环、A-B 循环、跟读自己的录音互斥；离开课程或切到后台时自动停止，
@@ -1201,6 +1284,7 @@ function updateShadowUI() {
     el.classList.toggle('shadow-src', shadowMode !== 'original' && el.id === `rec-${shadowRecId}`);
   });
   renderTextPanel();   // 歌词只在播放原声时同步，切换跟读对象后刷新
+  syncMediaKeyState(); // 跟读对象变了，同步给系统媒体会话（原声 / 跟读录音）
 }
 
 async function setShadowMode(mode) {

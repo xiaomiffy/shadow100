@@ -15,6 +15,7 @@
 //   · 练习统计：dayKey / computeStats
 //   · 每日目标：normalizeDailyGoal / dailyGoalProgress
 //   · 完成度：lessonCompletion / completionOverview
+//   · 媒体键切句：mediaKeyTargetIndex
 // 浏览器里以普通脚本加载（全局函数），Node 里可通过 require 直接测试。
 // 需在 texts.js / zipimport.js / app.js 之前加载。
 // ==========================================================================
@@ -852,6 +853,24 @@ function completionOverview(lessons, records, target) {
   };
 }
 
+// ==========================================================================
+// 蓝牙耳机 / 线控媒体键（第 16 项）：切句目标计算
+//   index：当前句序号（-1 表示第一句之前，和 lyricIndexAt 一致）
+//   delta：+1 下一句 / -1 上一句
+//   total：本课有时轴歌词的句数
+//   不越界：到头返回 -1（调用方据此忽略这次按键）；正常返回目标句序号
+// ==========================================================================
+function mediaKeyTargetIndex(index, delta, total) {
+  const n = Number(total);
+  if (!Number.isInteger(n) || n <= 0) return -1;
+  const d = Number(delta) > 0 ? 1 : (Number(delta) < 0 ? -1 : 0);
+  if (!d) return -1;
+  const cur = Number.isFinite(Number(index)) ? Math.trunc(Number(index)) : -1;
+  const next = cur + d;
+  if (next < 0 || next >= n) return -1;
+  return next;
+}
+
 // Node 测试入口（浏览器里 module 不存在，整段跳过）
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -872,6 +891,7 @@ if (typeof module !== 'undefined' && module.exports) {
     hasPlayableAudio, zipExt, zipBase, zipDir, classifyZipPaths, planZipImport,
     validateBackup, dayKey, computeStats,
     normalizeDailyGoal, dailyGoalProgress,
-    lessonCompletion, completionOverview
+    lessonCompletion, completionOverview,
+    mediaKeyTargetIndex
   };
 }

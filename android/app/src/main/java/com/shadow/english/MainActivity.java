@@ -3,6 +3,7 @@ package com.shadow.english;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import com.shadow.english.plugins.FolderPicker;
+import com.shadow.english.plugins.MediaKeys;
 import com.shadow.english.plugins.NativeUtils;
 
 public class MainActivity extends BridgeActivity {
@@ -11,6 +12,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(FolderPicker.class);
         registerPlugin(NativeUtils.class);
+        registerPlugin(MediaKeys.class);
         super.onCreate(savedInstanceState);
         android.webkit.WebView.setWebContentsDebuggingEnabled(false);
         if (getBridge() != null) {
