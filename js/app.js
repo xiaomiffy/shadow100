@@ -657,6 +657,7 @@ let autoRecordStart = 0;
 let autoRange = null;         // 当前句 { start, end }
 let autoLastSentenceMs = 0;   // 当前句时长（毫秒），决定录音窗口
 let autoPendingBlob = null;   // 刚录好、等待回放的录音
+let autoPendingPeaks = null;  // 刚录好那一段的波形峰值（回放时画波形用）
 let autoPlayUrl = null;       // 回放录音用的 blob URL
 let autoSaved = 0;            // 本次已保存的录音条数
 let autoLastMsg = '';         // 结束后留在状态栏里的说明
@@ -774,6 +775,7 @@ async function startAutoShadow() {
     autoTotal = autoEntries.length;
     autoSaved = 0;
     autoPendingBlob = null;
+    autoPendingPeaks = null;
     autoSourceIsRecord = false;
     autoLastMsg = '';
     autoShadowOn = true;
@@ -825,6 +827,7 @@ function autoSentenceMsFromRange(audio) {
 function autoRunPlay(session) {
   const audio = document.getElementById('audio');
   if (!audio) return;
+  hideRecordWave();   // 播放原声时不显示录音波形
   autoSourceIsRecord = false;
   loadOriginalAudio();
   applySpeed();
@@ -876,6 +879,7 @@ function autoRunRecord(session) {
   const startTime = Date.now();
   let finalized = false;
   let hadError = false;
+  let waveState = null;
   autoRecorder = rec;
   autoChunks = [];
   autoRecordStart = startTime;
@@ -884,12 +888,16 @@ function autoRunRecord(session) {
     if (finalized) return;
     finalized = true;
     if (autoRecorder === rec) autoRecorder = null;
+    const peaks = waveState ? stopLiveWaveCapture(waveState) : null;   // 停掉实时波形并取峰值
     const blob = autoChunks.length ? new Blob(autoChunks, { type: rec.mimeType || mimeType || 'audio/webm' }) : null;
     autoChunks = [];
     const duration = Math.max(0, (Date.now() - startTime) / 1000);
     if (blob && blob.size > 0) {
-      const saved = await saveAutoRecord(lessonId, blob, duration, mySession, sentenceIndex);
-      if (saved) autoPendingBlob = saved;
+      const saved = await saveAutoRecord(lessonId, blob, duration, mySession, sentenceIndex, peaks);
+      if (saved) {
+        autoPendingBlob = saved;
+        autoPendingPeaks = (peaks && peaks.length) ? peaks : null;
+      }
     }
     if (mySession !== autoSession || !autoShadowOn) return;   // 期间已停止：已保存当前片段，不再继续
     if (hadError) {
@@ -914,6 +922,7 @@ function autoRunRecord(session) {
     stopAutoShadow('无法开始录音，自动跟读已停止');
     return;
   }
+  waveState = startLiveWaveCapture(autoStream);   // 这一句录音时实时画波形
 
   const windowMs = autoShadowRecordMs(autoLastSentenceMs);
   autoTimer = setInterval(() => {
@@ -924,12 +933,13 @@ function autoRunRecord(session) {
   }, 40);
 }
 
-async function saveAutoRecord(lessonId, blob, duration, session, sentenceIndex) {
+async function saveAutoRecord(lessonId, blob, duration, session, sentenceIndex, peaks) {
   try {
     const records = await getRecordsByLesson(lessonId);
     const attempt = records.reduce((m, r) => Math.max(m, r.attempt || 0), 0) + 1;
     const record = { lessonId, attempt, blob, duration, time: Date.now() };
     if (Number.isInteger(sentenceIndex) && sentenceIndex >= 0) record.sentenceIndex = sentenceIndex;   // 按句练习次数靠它统计
+    if (Array.isArray(peaks) && peaks.length) record.peaks = normalizeWavePeaks(peaks, WAVE_MAX_BUCKETS);
     await addRecord(record);
     if (session === autoSession) autoSaved++;
     if (currentLesson && currentLesson.id === lessonId && typeof renderPractice === 'function') await renderPractice();
@@ -945,7 +955,9 @@ function autoRunPlayback(session) {
   if (!audio) return;
   const blob = autoPendingBlob;
   autoPendingBlob = null;
-  if (!blob) { advanceAuto(session); return; }
+  const peaks = autoPendingPeaks ? normalizeWavePeaks(autoPendingPeaks, WAVE_MAX_BUCKETS) : [];
+  autoPendingPeaks = null;
+  if (!blob) { hideRecordWave(); advanceAuto(session); return; }
   autoSourceIsRecord = true;
   if (autoPlayUrl) { try { URL.revokeObjectURL(autoPlayUrl); } catch (e) {} autoPlayUrl = null; }
   autoPlayUrl = URL.createObjectURL(blob);
@@ -953,8 +965,21 @@ function autoRunPlayback(session) {
   applySpeed();
   try { audio.currentTime = 0; } catch (e) {}
   Promise.resolve(audio.play()).catch(() => {});
+  // 回放刚录的这一句时，在录音框里画它的波形并随进度点亮
+  const waveCanvas = document.getElementById('record-wave');
+  if (waveCanvas && peaks.length) {
+    waveCanvas.classList.remove('hidden');
+    drawWaveBars(waveCanvas, peaks, 0);
+  } else {
+    hideRecordWave();
+  }
   autoTimer = setInterval(() => {
     if (session !== autoSession || !autoShadowOn || autoPhase !== 'playback') { clearAutoTimer(); return; }
+    if (waveCanvas && peaks.length) {
+      const d = Number(audio.duration);
+      const c = Number(audio.currentTime) || 0;
+      drawWaveBars(waveCanvas, peaks, (Number.isFinite(d) && d > 0) ? Math.min(1, c / d) : 0);
+    }
     if (audio.ended || (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.03)) {
       clearAutoTimer();
       advanceAuto(session);
@@ -982,6 +1007,7 @@ function finishAutoShadow() {
 
 function stopAutoShadow(message) {
   const wasActive = autoShadowOn || !!autoPhase || !!autoStream || !!autoRecorder;
+  const stoppingRecorder = !!autoRecorder;
   autoShadowOn = false;
   autoSession++;
   clearAutoTimer();
@@ -990,12 +1016,16 @@ function stopAutoShadow(message) {
   autoEntries = null;
   autoRange = null;
   autoPendingBlob = null;
+  autoPendingPeaks = null;
   // 正在录音：停止；onstop 回调仍会把已录到的片段保存下来
   if (autoRecorder) {
     const rec = autoRecorder;
     autoRecorder = null;
     try { if (rec.state !== 'inactive') rec.stop(); } catch (e) {}
   }
+  // 正在录音时把实时波形留给 onstop 回调取峰值；其他阶段直接清理
+  if (!stoppingRecorder) stopLiveWaveCapture();
+  hideRecordWave();
   if (autoStream) {
     try { autoStream.getTracks().forEach(t => t.stop()); } catch (e) {}
     autoStream = null;
@@ -1667,6 +1697,7 @@ async function delCategory(catId) {
 // ========== 练习页 ==========
 async function openPractice(id) {
   stopAutoShadow('');   // 换课前先停掉自动跟读（已录部分照常保存）
+  stopPlayback();       // 换课停止列表里的录音回放（连同回放波形）
   resetSearchInputs();  // 从搜索结果/筛选进入课程后，回到上一页看到完整列表
   currentLesson = await getLesson(id);
   if (!currentLesson) return;
@@ -1825,6 +1856,231 @@ function toggleRecordsView() {
   renderPractice();
 }
 
+// ========== 录音 / 回放波形 ==========
+// 录音时：用 AnalyserNode 按固定时间片采峰值，画在 #record-wave 上（只保留固定数量点，长录音不涨内存）。
+// 回放时：画在正在播放的那条录音行里；新录音直接用保存的 peaks，旧录音没有 peaks 时按需补算（仅限小文件）。
+const WAVE_LIVE_BARS = 72;                   // 实时画布显示的柱数（只画最近一段）
+const WAVE_ROW_BUCKETS = 96;                 // 回放画布的柱数 / 旧录音补算桶数
+const WAVE_OLD_MAX_BYTES = 5 * 1024 * 1024;  // 旧录音超过 5MB 不补算，避免长音频解码占用内存
+let liveWave = null;                         // 当前正在采集的实时波形状态
+const recordPeaksCache = new Map();          // 旧录音补算出的峰值缓存（有上限）
+
+function waveColors() {
+  const cs = getComputedStyle(document.documentElement);
+  return {
+    accent: cs.getPropertyValue('--accent-text').trim() || '#c2740a',
+    dim: cs.getPropertyValue('--text-faint').trim() || '#94a3b8'
+  };
+}
+
+function clearWaveCanvas(canvas) {
+  if (!canvas) return;
+  try {
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  } catch (e) {}
+}
+
+function drawWaveBars(canvas, peaks, progress) {
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 1) return;   // 还没显示出来（hidden）时不用画
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.max(1, Math.round(rect.width * dpr));
+  const H = Math.max(1, Math.round(rect.height * dpr));
+  if (canvas.width !== W) canvas.width = W;
+  if (canvas.height !== H) canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, W, H);
+  const arr = (Array.isArray(peaks) && peaks.length) ? peaks : [];
+  if (!arr.length) return;
+  const colors = waveColors();
+  const n = arr.length;
+  const step = W / n;
+  const bw = Math.max(1, step * 0.62);
+  const pad = Math.max(1 * dpr, H * 0.08);
+  const maxH = Math.max(1, H - pad * 2);
+  const pr = Math.max(0, Math.min(1, Number(progress) || 0));
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(0, Math.min(1, Number(arr[i]) || 0));
+    const h = Math.max(2 * dpr, Math.min(maxH, v * maxH));
+    const x = i * step + (step - bw) / 2;
+    const y = (H - h) / 2;
+    const played = pr >= 1 || (pr > 0 && (i + 0.5) / n <= pr);
+    ctx.globalAlpha = played ? 1 : 0.45;
+    ctx.fillStyle = played ? colors.accent : colors.dim;
+    ctx.fillRect(x, y, bw, h);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawLiveWave(canvas, peaks) {
+  if (!canvas || !peaks || !peaks.length) {
+    clearWaveCanvas(canvas);
+    return;
+  }
+  const shown = peaks.slice(-WAVE_LIVE_BARS);
+  let mx = 0.02;
+  shown.forEach(v => { if (v > mx) mx = v; });
+  drawWaveBars(canvas, shown.map(v => Math.min(1, v / mx)), 1);
+}
+
+function startLiveWaveCapture(stream) {
+  if (liveWave) stopLiveWaveCapture();
+  const canvas = document.getElementById('record-wave');
+  if (!canvas || !stream) return null;
+  let ctx = null, source = null, analyser = null;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    ctx = new AC();
+    source = ctx.createMediaStreamSource(stream);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0;
+    source.connect(analyser);
+  } catch (e) {
+    try { source && source.disconnect(); } catch (e2) {}
+    try { ctx && ctx.close(); } catch (e2) {}
+    return null;
+  }
+  const st = {
+    ctx, source, analyser,
+    data: new Uint8Array(analyser.fftSize),
+    peaks: [], timer: null, canvas
+  };
+  liveWave = st;
+  canvas.classList.remove('hidden');
+  const sample = () => {
+    if (liveWave !== st) return;
+    try {
+      analyser.getByteTimeDomainData(st.data);
+      let peak = 0;
+      for (let i = 0; i < st.data.length; i++) {
+        const v = Math.abs(st.data[i] - 128) / 128;
+        if (v > peak) peak = v;
+      }
+      st.peaks = appendWavePeak(st.peaks, peak, WAVE_MAX_BUCKETS);
+      drawLiveWave(canvas, st.peaks);
+    } catch (e) {}
+  };
+  sample();
+  st.timer = setInterval(sample, 50);
+  try { Promise.resolve(ctx.resume()).catch(() => {}); } catch (e) {}
+  return st;
+}
+
+// 停止采集并返回归一化峰值数组；传 expected 时只会停自己那一次采集（避免旧回调误停新录音）
+function stopLiveWaveCapture(expected) {
+  const st = liveWave;
+  if (!st) return null;
+  if (expected !== undefined && st !== expected) return null;
+  liveWave = null;
+  if (st.timer) clearInterval(st.timer);
+  try { st.source && st.source.disconnect(); } catch (e) {}
+  try { st.analyser && st.analyser.disconnect(); } catch (e) {}
+  try { st.ctx && st.ctx.close(); } catch (e) {}
+  const peaks = normalizeWavePeaks(st.peaks, WAVE_MAX_BUCKETS);
+  if (st.canvas) {
+    st.canvas.classList.add('hidden');
+    clearWaveCanvas(st.canvas);
+  }
+  return peaks;
+}
+
+function hideRecordWave() {
+  const canvas = document.getElementById('record-wave');
+  if (canvas) {
+    canvas.classList.add('hidden');
+    clearWaveCanvas(canvas);
+  }
+}
+
+// --- 回放波形（画在正在播放的录音行里）---
+let playWaveTimer = null;
+let playWaveCanvas = null;
+let playWavePeaks = null;
+let playWaveRecId = null;
+
+function cacheRecordPeaks(id, peaks) {
+  if (!peaks || !peaks.length) return;
+  recordPeaksCache.set(id, peaks);
+  if (recordPeaksCache.size > 120) {
+    const oldest = recordPeaksCache.keys().next().value;
+    recordPeaksCache.delete(oldest);
+  }
+}
+
+function clearPlayWave() {
+  if (playWaveTimer) { clearInterval(playWaveTimer); playWaveTimer = null; }
+  document.querySelectorAll('.rec-wave-wrap').forEach(el => el.remove());
+  playWaveCanvas = null;
+  playWavePeaks = null;
+  playWaveRecId = null;
+}
+
+function drawPlayWaveProgress() {
+  if (!playWaveCanvas || !playWavePeaks || !playAudio || playWaveRecId !== playingId) return;
+  if (!playWaveCanvas.isConnected) { clearPlayWave(); return; }
+  const dur = Number(playAudio.duration);
+  const cur = Number(playAudio.currentTime) || 0;
+  const prog = (Number.isFinite(dur) && dur > 0) ? Math.max(0, Math.min(1, cur / dur)) : 0;
+  drawWaveBars(playWaveCanvas, playWavePeaks, prog);
+}
+
+function attachPlayWave(recId, peaks) {
+  if (playingId !== recId) return;
+  const row = document.getElementById(`rec-${recId}`);
+  if (!row) return;
+  clearPlayWave();
+  const p = normalizeWavePeaks(peaks, WAVE_ROW_BUCKETS);
+  if (!p.length) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'rec-wave-wrap';
+  const canvas = document.createElement('canvas');
+  canvas.className = 'rec-wave-canvas';
+  canvas.setAttribute('aria-label', '录音波形');
+  wrap.appendChild(canvas);
+  row.appendChild(wrap);
+  playWaveCanvas = canvas;
+  playWavePeaks = p;
+  playWaveRecId = recId;
+  drawPlayWaveProgress();
+  playWaveTimer = setInterval(drawPlayWaveProgress, 100);
+}
+
+async function computeOldRecordPeaks(blob) {
+  if (!(blob instanceof Blob) || !blob.size || blob.size > WAVE_OLD_MAX_BYTES) return null;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  let ctx = null;
+  try {
+    ctx = new AC();
+    const buf = await blob.arrayBuffer();
+    const audioBuf = await ctx.decodeAudioData(buf);
+    if (!audioBuf || !audioBuf.numberOfChannels) return null;
+    return wavePeaksFromSamples(audioBuf.getChannelData(0), WAVE_ROW_BUCKETS);
+  } catch (e) {
+    return null;
+  } finally {
+    try { ctx && ctx.close(); } catch (e) {}
+  }
+}
+
+function showRecordPeaksWave(rec) {
+  const saved = normalizeWavePeaks(rec.peaks, WAVE_ROW_BUCKETS);
+  if (saved.length) { attachPlayWave(rec.id, saved); return; }
+  const cached = recordPeaksCache.get(rec.id);
+  if (cached && cached.length) { attachPlayWave(rec.id, cached); return; }
+  if (!(rec.blob instanceof Blob)) return;
+  computeOldRecordPeaks(rec.blob).then(peaks => {
+    if (!peaks || !peaks.length) return;
+    cacheRecordPeaks(rec.id, peaks);
+    if (playingId === rec.id) attachPlayWave(rec.id, peaks);
+  }).catch(() => {});
+}
+
 // ========== 录音 ==========
 async function toggleRecord() {
   if (isRecording) {
@@ -1863,6 +2119,7 @@ async function toggleRecord() {
       ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 128000 })
       : new MediaRecorder(stream);
     audioChunks = [];
+    let waveState = null;
 
     mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
 
@@ -1872,6 +2129,7 @@ async function toggleRecord() {
     };
 
     mediaRecorder.onstop = async () => {
+      const peaks = waveState ? stopLiveWaveCapture(waveState) : null;   // 顺带停掉实时波形采集
       // 按实际录制格式保存（WebView 可能回落成 audio/mp4），不要写死 webm
       const mimeType = (mediaRecorder && mediaRecorder.mimeType) || 'audio/webm';
       const blob = new Blob(audioChunks, { type: mimeType });
@@ -1886,6 +2144,7 @@ async function toggleRecord() {
         duration: duration,
         time: Date.now()
       };
+      if (peaks && peaks.length) record.peaks = peaks;   // 保存波形峰值（固定长度，不随录音时长增长）
 
       await addRecord(record);
       stream.getTracks().forEach(t => t.stop());
@@ -1901,6 +2160,7 @@ async function toggleRecord() {
     mediaRecorder.start();
     isRecording = true;
     recordStartTime = Date.now();
+    waveState = startLiveWaveCapture(stream);   // 实时波形（拿不到 AudioContext 时自动降级为不显示）
     stopLoopWatch();     // 录音期间单句循环暂停：原声要整段播完才能自动停录音
     stopABWatch();       // A-B 循环同样暂停
     updateLoopUI();
@@ -2043,6 +2303,7 @@ function stopPlayback() {
     try { URL.revokeObjectURL(playUrl); } catch (e) {}
     playUrl = null;
   }
+  clearPlayWave();
   resetPlayUI();
 }
 
@@ -2071,10 +2332,11 @@ async function togglePlayRecord(id) {
   const btn = document.getElementById(`play-btn-${id}`);
   if (row) row.classList.add('playing');
   if (btn) { btn.textContent = '⏸'; btn.classList.add('playing'); }
+  showRecordPeaksWave(rec);   // 有保存的峰值直接画；旧录音按需补算
 
   playAudio.onended = stopPlayback;
   playAudio.onerror = stopPlayback;
-  playAudio.play();
+  Promise.resolve(playAudio.play()).catch(() => {});   // 快速点暂停时 play() 会被打断，忽略这个拒绝
 }
 
 async function downloadRecord(id) {

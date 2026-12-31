@@ -5,6 +5,7 @@
 //   · 课程搜索与筛选：normalizeSearch / searchLibrary / filterLessons
 //   · 按句练习次数：sentencePracticeCounts
 //   · 多次录音分组：recordingGroups
+//   · 录音波形：normalizeWavePeaks / appendWavePeak / wavePeaksFromSamples
 //   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
 //   · A-B 区间循环：abRangeValid / abLoopStep
 //   · 自动跟读状态机：autoShadowStart / autoShadowNext / autoShadowRecordMs / autoShadowRange
@@ -94,6 +95,66 @@ function recordingGroups(records, entries) {
   });
 
   return { whole, sentences, total: list.length };
+}
+
+// ---------- 录音波形：峰值数组 ----------
+// 录音时按固定时间片采样振幅峰值，存成 0..1 的数组；最多保留 WAVE_MAX_BUCKETS 个点，
+// 超出后两两合并取较大值（保留尖峰），所以无论录音多长，数组长度和内存都有上限。
+// 显示前按本段最大值归一化，声音小的录音也能看清波形。
+const WAVE_MAX_BUCKETS = 160;
+function sanitizeWavePeak(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(1, Math.round(n * 1000) / 1000));
+}
+function mergeWavePeaks(arr, cap) {
+  let out = arr;
+  while (out.length > cap) {
+    const next = [];
+    for (let i = 0; i < out.length; i += 2) {
+      next.push(i + 1 < out.length ? Math.max(out[i], out[i + 1]) : out[i]);
+    }
+    out = next;
+  }
+  return out;
+}
+function normalizeWavePeaks(peaks, maxBuckets) {
+  const cap = (Number.isFinite(Number(maxBuckets)) && Number(maxBuckets) >= 1)
+    ? Math.floor(Number(maxBuckets)) : WAVE_MAX_BUCKETS;
+  const src = (Array.isArray(peaks) || ArrayBuffer.isView(peaks)) ? Array.from(peaks) : [];
+  if (!src.length) return [];
+  let arr = mergeWavePeaks(src.map(sanitizeWavePeak), cap);
+  let mx = 0;
+  arr.forEach(v => { if (v > mx) mx = v; });
+  if (mx <= 0.001) return arr;
+  return arr.map(v => Math.round(v / mx * 1000) / 1000);
+}
+// 实时采集：追加一个峰值（不归一化），超过上限就合并，返回新数组（不改原数组）
+function appendWavePeak(peaks, value, maxBuckets) {
+  const cap = (Number.isFinite(Number(maxBuckets)) && Number(maxBuckets) >= 1)
+    ? Math.floor(Number(maxBuckets)) : WAVE_MAX_BUCKETS;
+  const arr = (Array.isArray(peaks) || ArrayBuffer.isView(peaks)) ? Array.from(peaks) : [];
+  arr.push(sanitizeWavePeak(value));
+  return mergeWavePeaks(arr, cap);
+}
+// 从时域采样（-1..1，比如 Web Audio 的 channelData）里按固定桶数取峰值并归一化
+function wavePeaksFromSamples(samples, buckets) {
+  const src = (Array.isArray(samples) || ArrayBuffer.isView(samples)) ? samples : null;
+  if (!src || !src.length) return [];
+  const want = (Number.isFinite(Number(buckets)) && Number(buckets) >= 1) ? Math.floor(Number(buckets)) : 96;
+  const n = Math.min(want, src.length);
+  const out = new Array(n);
+  for (let b = 0; b < n; b++) {
+    const start = Math.floor(b * src.length / n);
+    const end = Math.max(start + 1, Math.floor((b + 1) * src.length / n));
+    let peak = 0;
+    for (let i = start; i < end && i < src.length; i++) {
+      const v = Math.abs(Number(src[i]) || 0);
+      if (v > peak) peak = v;
+    }
+    out[b] = sanitizeWavePeak(peak);
+  }
+  return normalizeWavePeaks(out, n);
 }
 
 // ==========================================================================
@@ -742,6 +803,7 @@ if (typeof module !== 'undefined' && module.exports) {
     TEXT_MODES, normalizeTextMode, filterEnglishLines,
     normalizeSearch, categoryMatches, lessonMatches, searchLibrary, filterLessons,
     sentencePracticeCounts, recordingGroups,
+    WAVE_MAX_BUCKETS, normalizeWavePeaks, appendWavePeak, wavePeaksFromSamples,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
     sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,
     abRangeValid, abLoopStep,
