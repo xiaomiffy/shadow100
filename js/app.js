@@ -28,6 +28,8 @@ async function init() {
   const audioEl = document.getElementById('audio');
   if (audioEl) audioEl.addEventListener('loadedmetadata', applySpeed);
   applySpeed();
+  setupSentenceLoop();
+  updateLoopUI();
   const vEl = document.getElementById('app-version');
   if (vEl) vEl.textContent = `影子100 v${APP_VERSION}`;
   const sv = document.getElementById('settings-version');
@@ -74,6 +76,145 @@ function setSpeed(rate) {
   currentSpeed = rate;
   try { localStorage.setItem(SPEED_KEY, String(rate)); } catch (e) {}
   applySpeed();
+}
+
+// ========== 单句循环：把当前这一句反复播放 ==========
+// 打开后只循环当前句（歌词高亮的那一句）：播到句尾自动跳回句首。
+// 点歌词里的另一句 → 循环换到那一句；拖进度条到别处 → 自动跟随到所在句。
+// 只对「原声 + 带时间标签的歌词」生效；录音中暂停（录音要整段播完自动停）。
+const LOOP_KEY = 'shadow_sentence_loop';
+let sentenceLoopOn = false;
+try { sentenceLoopOn = localStorage.getItem(LOOP_KEY) === '1'; } catch (e) {}
+let loopIndex = -1;        // 正在循环的歌词句序号
+let loopPrevTime = 0;      // 上一次检查时的播放时间（判断是连续播放越过句尾，还是拖动）
+let loopTimer = null;      // 播放中的边界检查（40ms 一次，比 timeupdate 更贴句尾）
+
+function loopEntries() {
+  if (shadowMode !== 'original') return null;
+  if (typeof getLessonLyrics !== 'function') return null;
+  const lyr = getLessonLyrics();
+  return lyr && lyr.synced && lyr.entries && lyr.entries.length ? lyr.entries : null;
+}
+
+// 供 texts.js 用：单句循环生效时返回循环句序号，否则 -1（高亮锁定，不提前跳到下一句）
+function currentLoopIndex() {
+  return (sentenceLoopOn && loopEntries() && loopIndex >= 0) ? loopIndex : -1;
+}
+
+function stopLoopWatch() {
+  if (loopTimer) { clearInterval(loopTimer); loopTimer = null; }
+}
+
+function updateLoopUI() {
+  const btn = document.getElementById('btn-loop');
+  if (!btn) return;
+  btn.classList.toggle('active', sentenceLoopOn);
+  btn.setAttribute('aria-pressed', String(sentenceLoopOn));
+  btn.disabled = !!isRecording;
+  const entries = loopEntries();
+  if (sentenceLoopOn && entries && loopIndex >= 0 && loopIndex < entries.length) {
+    btn.textContent = `🔂 循环第 ${loopIndex + 1} 句`;
+  } else if (sentenceLoopOn && shadowMode !== 'original') {
+    btn.textContent = '🔂 单句循环（跟读时暂停）';
+  } else {
+    btn.textContent = '🔂 单句循环';
+  }
+}
+
+// 把循环目标定到当前播放位置所在句
+function syncLoopTarget() {
+  const entries = loopEntries();
+  if (!sentenceLoopOn || !entries) { loopIndex = -1; return; }
+  const audio = document.getElementById('audio');
+  loopIndex = sentenceAt(entries, audio ? (audio.currentTime || 0) : 0);
+}
+
+function toggleSentenceLoop() {
+  if (isRecording) return;   // 录音中播放由录音接管
+  if (!sentenceLoopOn && !loopEntries()) {
+    alert('单句循环需要带时间标签的歌词（LRC）。\n请先在首页点「📝 导入生词/歌词」导入这一课的歌词，并在「🎧 原声」下播放。');
+    return;
+  }
+  sentenceLoopOn = !sentenceLoopOn;
+  try { localStorage.setItem(LOOP_KEY, sentenceLoopOn ? '1' : '0'); } catch (e) {}
+  const audio = document.getElementById('audio');
+  if (sentenceLoopOn) {
+    loopIndex = -1;
+    syncLoopTarget();
+    if (audio && !audio.paused) startLoopWatch();
+  } else {
+    stopLoopWatch();
+  }
+  updateLoopUI();
+}
+
+// 点歌词某一句（seekToLyricLine 调用）：循环对象立即换到这一句
+function onLyricLineSeek(i) {
+  if (!sentenceLoopOn) return;
+  const entries = loopEntries();
+  if (!entries || i < 0 || i >= entries.length) return;
+  loopIndex = i;
+  updateLoopUI();
+}
+
+function startLoopWatch() {
+  stopLoopWatch();
+  if (!sentenceLoopOn || isRecording) return;
+  const audio = document.getElementById('audio');
+  if (!audio || audio.paused) return;
+  loopPrevTime = audio.currentTime || 0;
+  loopTimer = setInterval(tickSentenceLoop, 40);
+}
+
+function tickSentenceLoop() {
+  const entries = loopEntries();
+  if (!sentenceLoopOn || isRecording || !entries) return;
+  const audio = document.getElementById('audio');
+  if (!audio || audio.paused || audio.ended) return;
+  const t = audio.currentTime || 0;
+  const step = sentenceLoopStep(entries, loopIndex, t, loopPrevTime, audio.duration);
+  loopPrevTime = t;
+  if (step.type === 'loop') {
+    loopIndex = step.index;
+    audio.currentTime = step.time;
+    loopPrevTime = step.time;
+    if (typeof syncLyricsHighlight === 'function') syncLyricsHighlight(true);
+  } else if (step.type === 'retarget' && step.index !== loopIndex) {
+    loopIndex = step.index;
+    updateLoopUI();
+  }
+}
+
+function setupSentenceLoop() {
+  const audio = document.getElementById('audio');
+  if (!audio) return;
+  audio.addEventListener('play', () => {
+    if (!sentenceLoopOn || isRecording) return;
+    if (!loopEntries()) return;
+    if (loopIndex < 0) syncLoopTarget();
+    startLoopWatch();
+  });
+  audio.addEventListener('pause', stopLoopWatch);
+  // 拖动进度条 / 点歌词跳转：循环目标跟着换到当前位置所在句
+  audio.addEventListener('seeked', () => {
+    if (!sentenceLoopOn) return;
+    const entries = loopEntries();
+    if (!entries) return;
+    loopIndex = sentenceAt(entries, audio.currentTime || 0);
+    loopPrevTime = audio.currentTime || 0;
+    updateLoopUI();
+  });
+  // 播到底（最后一句 / 时长未知）：回到循环句句首再放
+  audio.addEventListener('ended', () => {
+    stopLoopWatch();
+    if (!sentenceLoopOn || isRecording) return;
+    const entries = loopEntries();
+    if (!entries || loopIndex < 0 || loopIndex >= entries.length) return;
+    const start = entries[loopIndex].time;
+    audio.currentTime = start;
+    loopPrevTime = start;
+    Promise.resolve(audio.play()).catch(() => {});
+  });
 }
 
 // ========== 跟读对象：原声 / 我的上一次录音 / 指定某一条录音 ==========
@@ -130,6 +271,7 @@ async function applyShadowSource() {
   }
   applySpeed();   // 换 src 后重新套用播放速度
   updateShadowUI();
+  updateLoopUI(); // 跟读自己录音时单句循环暂停（只在原声有效）
 }
 
 function updateShadowUI() {
@@ -449,9 +591,15 @@ async function openPractice(id) {
   // 生词：默认关闭，用户打开后会记住
   activeTextTab = null;   // 生词 / 歌词：每次进入课程都是关闭的
 
+  // 单句循环：换课重新定位（开关保留，按新课的歌词）
+  stopLoopWatch();
+  loopIndex = -1;
+  if (sentenceLoopOn) syncLoopTarget();
+
   await renderPractice();
   renderTextPanel();
   updateShadowUI();
+  updateLoopUI();
   showView('practice');
 }
 
@@ -590,6 +738,8 @@ async function toggleRecord() {
     mediaRecorder.start();
     isRecording = true;
     recordStartTime = Date.now();
+    stopLoopWatch();     // 录音期间单句循环暂停：原声要整段播完才能自动停录音
+    updateLoopUI();
 
     // 录音期间保持屏幕常亮（防止约1分钟息屏把录音掐断）
     const nat = getNativeUtils();
@@ -638,6 +788,7 @@ function stopRecord() {
     if (nat) { try { Promise.resolve(nat.allowSleep()).catch(() => {}); } catch (e) {} }
     clearInterval(recordTimer);
     if (recordAutoStopTimer) { clearTimeout(recordAutoStopTimer); recordAutoStopTimer = null; }
+    updateLoopUI();      // 录音结束后恢复单句循环按钮
 
     document.getElementById('btn-record').textContent = '● 开始录音';
     document.getElementById('btn-record').classList.remove('recording');

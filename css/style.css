@@ -809,7 +809,8 @@ select:focus-visible,
    跟读自己的录音
    ========================================================================== */
 .shadow-bar { flex: 1; display: grid; grid-template-columns: 1fr 1.4fr; gap: 6px; }
-.shadow-bar button {
+.loop-bar { flex: 1; display: flex; gap: 6px; }
+.shadow-bar button, .loop-bar button {
   height: 36px;
   background: var(--surface-3);
   border: 1px solid var(--border);
@@ -820,7 +821,9 @@ select:focus-visible,
   cursor: pointer;
   transition: background .15s, color .15s;
 }
-.shadow-bar button.active { background: var(--accent); border-color: var(--accent-text); color: var(--accent-ink); }
+.loop-bar button { flex: 1; }
+.shadow-bar button.active, .loop-bar button.active { background: var(--accent); border-color: var(--accent-text); color: var(--accent-ink); }
+.loop-bar button:disabled { opacity: .5; cursor: default; }
 .shadow-now {
   margin-top: 10px;
   font-size: 12.5px;

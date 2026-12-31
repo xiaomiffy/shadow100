@@ -12,6 +12,7 @@ const TEXT_MAX_FILE = 1024 * 1024;                                       // 单�
 
 let activeTextTab = null;     // null = 全部关闭（每次进入课程都重置）
 let curLyrics = null;         // 当前已解析的歌词
+let curLyricsKey = '';        // curLyrics 对应的课程内容标识（缓存用）
 let lrcActive = -1;           // 当前高亮的歌词行
 let lrcLockUntil = 0;         // 用户手动滑动后，暂停自动滚动到这个时间点
 
@@ -152,23 +153,35 @@ function jumpVocabSec(id) {
   if (body && el) body.scrollTo({ top: Math.max(0, el.offsetTop - 6), behavior: 'smooth' });
 }
 
-function renderLyricsBody(raw) {
-  curLyrics = parseLyrics(raw);
-  lrcActive = -1;
-  if (!curLyrics.synced) {
-    return curLyrics.lines.map(t => `<div class="lrc-plain">${escHtml(t)}</div>`).join('');
+function renderLyricsBody() {
+  const lyr = getLessonLyrics();
+  if (!lyr) return '';
+  if (!lyr.synced) {
+    return lyr.lines.map(t => `<div class="lrc-plain">${escHtml(t)}</div>`).join('');
   }
   let html = '';
   if (shadowMode !== 'original') {
     html += '<div class="lrc-note">正在跟读你自己的录音，歌词不同步，仅供阅读。</div>';
   }
   const clickable = shadowMode === 'original';   // 跟读自己录音时歌词不同步，不可点跳
-  html += curLyrics.head.map(t => `<div class="lrc-head">${escHtml(t)}</div>`).join('');
-  html += curLyrics.entries.map((e, i) =>
+  html += lyr.head.map(t => `<div class="lrc-head">${escHtml(t)}</div>`).join('');
+  html += lyr.entries.map((e, i) =>
     `<div class="lrc-line${clickable ? ' clickable' : ''}" data-i="${i}"${clickable ? ' role="button" title="跳到这一句"' : ''}>${escHtml(e.text)}`
     + e.extra.map(x => `<div class="lrc-extra">${escHtml(x)}</div>`).join('') + '</div>'
   ).join('');
   return html;
+}
+
+// 当前课程的已解析歌词：歌词面板没打开时也能取到（单句循环要用），按内容缓存
+function getLessonLyrics() {
+  if (!currentLesson) { curLyrics = null; curLyricsKey = ''; lrcActive = -1; return null; }
+  const raw = lessonText('lyrics');
+  const key = [currentLesson.id, raw.length, raw.slice(0, 32), raw.slice(-32)].join('|');
+  if (curLyrics && curLyricsKey === key) return curLyrics;
+  curLyricsKey = key;
+  curLyrics = parseLyrics(raw);
+  lrcActive = -1;
+  return curLyrics;
 }
 
 // 点歌词某一句：跳到该句起点（暂停时只跳转并高亮，播放时继续播；录音中同样生效）
@@ -178,6 +191,7 @@ function seekToLyricLine(i) {
   if (!entry || !hasPlayableAudio(currentLesson)) return;
   const audio = document.getElementById('audio');
   audio.currentTime = entry.time;
+  if (typeof onLyricLineSeek === 'function') onLyricLineSeek(i);   // 单句循环：循环对象跟着换到这一句
   syncLyricsHighlight(true);
 }
 
@@ -187,7 +201,15 @@ function syncLyricsHighlight(force) {
   const body = document.getElementById('text-body');
   if (!body) return;
   const audio = document.getElementById('audio');
-  const idx = (shadowMode === 'original') ? lyricIndexAt(curLyrics.entries, audio.currentTime || 0) : -1;
+  let idx = -1;
+  if (shadowMode === 'original') {
+    idx = lyricIndexAt(curLyrics.entries, audio.currentTime || 0);
+    // 单句循环时高亮锁定在循环句上，不让 0.25 秒提前量跳到下一句
+    if (typeof currentLoopIndex === 'function') {
+      const li = currentLoopIndex();
+      if (li >= 0) idx = li;
+    }
+  }
   if (!force && idx === lrcActive) return;
 
   const prev = body.querySelector('.lrc-line.active');
@@ -241,7 +263,7 @@ function renderTextPanel() {
   if (!raw.trim()) {
     body = `<div class="text-empty">这一课还没有导入「${def.label}」。<br>回到首页，点「📝 导入生词/歌词」导入。</div>`;
   } else if (activeTextTab === 'lyrics') {
-    body = renderLyricsBody(raw);
+    body = renderLyricsBody();
   } else {
     const v = renderVocabBody(raw);
     body = v.html;

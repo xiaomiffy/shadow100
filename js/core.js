@@ -1,6 +1,7 @@
 // ==========================================================================
 // core.js —— 纯逻辑层（无 DOM / 无 IndexedDB / 无全局 UI 状态）
 //   · 歌词解析：parseLyrics / lyricIndexAt / splitInlineBilingual
+//   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
 //   · 文本导入计划：detectTextType / matchLessonForFile / planTextImport ...
 //   · ZIP 导入计划：classifyZipPaths / planZipImport
 //   · 练习统计：dayKey / computeStats
@@ -109,6 +110,58 @@ function lyricIndexAt(entries, t) {
     if (entries[mid].time <= x) { ans = mid; lo = mid + 1; } else { hi = mid - 1; }
   }
   return ans;
+}
+
+// ==========================================================================
+// 单句循环（把当前这一句反复播放）
+// ==========================================================================
+// 播放位置所在句：按句首时间精确判断（不加高亮用的提前量）；第一句之前归到第一句
+function sentenceAt(entries, time) {
+  if (!Array.isArray(entries) || !entries.length) return -1;
+  const x = Number.isFinite(time) && time > 0 ? time : 0;
+  let lo = 0, hi = entries.length - 1, ans = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (entries[mid].time <= x + 0.05) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans;
+}
+
+// 第 index 句的时间范围 [start, end)：
+//   下一句的句首；最后一句到音频结尾（时长未知 → Infinity，靠音频 ended 事件收尾）
+function sentenceRange(entries, index, duration) {
+  if (!Array.isArray(entries) || index < 0 || index >= entries.length) return null;
+  const start = entries[index].time;
+  const next = entries[index + 1];
+  const rawEnd = next ? next.time : (Number.isFinite(duration) && duration > start ? duration : Infinity);
+  const end = rawEnd > start ? rawEnd : start + 0.5;   // 极端情况（两句同一时刻）免得范围为空
+  return { start, end };
+}
+
+// 单句循环的一步决策（纯函数，便于测试）：
+//   entries   已排序的歌词句
+//   index     当前循环目标句（-1 表示还没定位）
+//   time      当前播放时间
+//   prevTime  上一次检查时的播放时间
+//   duration  音频总时长（未知传 NaN / undefined）
+// 返回 { type: 'loop', index, time }  连续播放越过句尾 → 跳回句首
+//      { type: 'retarget', index }    播放位置已不在目标句里（换句 / 拖进度条）→ 改以所在句为目标
+//      { type: 'none' }               不处理
+const SENTENCE_LOOP_OVERSHOOT = 0.75;   // 允许超出句尾的秒数（检查间隔与调度抖动）
+function sentenceLoopStep(entries, index, time, prevTime, duration) {
+  if (!Array.isArray(entries) || !entries.length) return { type: 'none' };
+  const t = Number.isFinite(time) && time > 0 ? time : 0;
+  const range = sentenceRange(entries, index, duration);
+  if (!range) return { type: 'retarget', index: sentenceAt(entries, t) };
+  if (t < range.start - 0.15 || t > range.end + SENTENCE_LOOP_OVERSHOOT) {
+    return { type: 'retarget', index: sentenceAt(entries, t) };
+  }
+  const p = Number.isFinite(prevTime) ? prevTime : t;
+  const jumped = Math.abs(t - p) > 1.5;    // 两次检查之间跳得太远 → 是拖动，不是连续播放
+  if (!jumped && p < range.end && t >= range.end) {
+    return { type: 'loop', index, time: range.start };
+  }
+  return { type: 'none' };
 }
 
 // ==========================================================================
@@ -327,6 +380,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     TEXT_TABS, TEXT_TYPE_NAME,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
+    sentenceAt, sentenceRange, sentenceLoopStep,
     detectTextType, lessonNumFromName, labelOfLesson, looksLikeLrc,
     stripTypeWords, normKey, buildLessonLookup, matchLessonForFile, planTextImport,
     ZIP_AUDIO_EXT, ZIP_TEXT_EXT, ZIP_MIME,
