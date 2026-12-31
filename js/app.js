@@ -1731,30 +1731,83 @@ async function renderPractice() {
     return;
   }
 
-  const sorted = records.sort((a, b) => b.time - a.time);
-  const visible = showAllRecords ? sorted : sorted.slice(0, RECORD_COLLAPSE_LIMIT);
+  const sorted = records.slice().sort((a, b) => (Number(b.time) || 0) - (Number(a.time) || 0) || (Number(b.id) || 0) - (Number(a.id) || 0));
+  const visibleIds = showAllRecords ? null : new Set(sorted.slice(0, RECORD_COLLAPSE_LIMIT).map(r => r.id));
+  const lyr = (typeof getLessonLyrics === 'function') ? getLessonLyrics() : null;
+  const entries = lyr && lyr.synced ? lyr.entries : [];
+  const groups = recordingGroups(records, entries);
+  const esc = (typeof escHtml === 'function') ? escHtml : (s => String(s));
 
-  visible.forEach(rec => {
+  const makeRow = (rec, titleHtml) => {
     const div = document.createElement('div');
     div.className = 'record-item' + (shadowMode !== 'original' && rec.id === shadowRecId ? ' shadow-src' : '');
     div.id = `rec-${rec.id}`;
     const hasBlob = rec.blob instanceof Blob;
+    const dur = Number(rec.duration);
+    const durTxt = Number.isFinite(dur) && dur > 0 ? ` · ${formatTime(Math.round(dur))}` : '';
     div.innerHTML = `
       <div class="info">
-        <div>第${rec.attempt}次练习</div>
-        <div class="time">${new Date(rec.time).toLocaleString()}</div>
+        <div>${titleHtml}</div>
+        <div class="time">${new Date(rec.time).toLocaleString()}${durTxt}</div>
       </div>
       <div class="btns">
         ${hasBlob ? `
           <button class="shadow-pick" title="跟读这一条" onclick="pickShadow(${rec.id})">🎯</button>
-          <button id="play-btn-${rec.id}" onclick="togglePlayRecord(${rec.id})">▶</button>
-          <button onclick="downloadRecord(${rec.id})">⬇</button>
+          <button id="play-btn-${rec.id}" title="回放这一条" onclick="togglePlayRecord(${rec.id})">▶</button>
+          <button title="下载这一条" onclick="downloadRecord(${rec.id})">⬇</button>
         ` : `<span class="exported-tag">已导出</span>`}
-        <button onclick="delRecord(${rec.id})">🗑</button>
+        <button title="删除这一条" onclick="delRecord(${rec.id})">🗑</button>
       </div>
     `;
-    list.appendChild(div);
+    return div;
+  };
+
+  const visibleTakes = (list) => visibleIds ? list.filter(x => visibleIds.has(x.rec.id)) : list;
+
+  // 逐句录音：同一句的多次录音都保留，归在句下，可选择回放 / 跟读 / 删除任意一遍
+  let renderedAny = false;
+  groups.sentences.forEach(g => {
+    const takes = visibleTakes(g.takes);
+    if (!takes.length) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'rec-group';
+    wrap.dataset.sentence = String(g.index);
+    const text = g.text ? esc(g.text) : '（歌词里没有这一句）';
+    wrap.innerHTML = `<div class="rec-group-head">`
+      + `<span class="rec-group-title">第 ${g.index + 1} 句</span>`
+      + `<span class="rec-group-text">${text}</span>`
+      + `<span class="rec-group-count">${g.count} 遍</span></div>`;
+    takes.forEach(t => {
+      const title = `第${t.take}遍` + (t.latest && g.count > 1 ? ' <span class="rec-latest">最新</span>' : '');
+      wrap.appendChild(makeRow(t.rec, title));
+    });
+    list.appendChild(wrap);
+    renderedAny = true;
   });
+
+  // 整课录音 / 旧记录（没有 sentenceIndex）：保持原样显示
+  const whole = visibleTakes(groups.whole.map(rec => ({ rec }))).map(x => x.rec);
+  if (whole.length) {
+    const wrap = document.createElement('div');
+    wrap.className = 'rec-group';
+    wrap.dataset.whole = '1';
+    if (groups.sentences.length) {
+      wrap.innerHTML = `<div class="rec-group-head">`
+        + `<span class="rec-group-title">整课录音</span>`
+        + `<span class="rec-group-text">整课录音或旧版录音</span>`
+        + `<span class="rec-group-count">${groups.whole.length} 条</span></div>`;
+    }
+    whole.forEach(rec => wrap.appendChild(makeRow(rec, `第${rec.attempt}次练习`)));
+    list.appendChild(wrap);
+    renderedAny = true;
+  }
+
+  if (!renderedAny) {
+    list.innerHTML = '<p style="text-align:center;color:#64748b;padding:20px;">还没有录音</p>';
+    toggleBtn.style.display = 'none';
+    updateAltRowUI();
+    return;
+  }
 
   if (sorted.length > RECORD_COLLAPSE_LIMIT) {
     toggleBtn.style.display = 'block';
@@ -2044,6 +2097,7 @@ async function delRecord(id) {
   if (!confirm('确定删除？')) return;
   if (autoShadowOn) stopAutoShadow('自动跟读已停止');
   if (altOn) stopAlternate();
+  if (playingId === id) stopPlayback();   // 正在回放的这一遍被删：先停止播放
   await deleteRecord(id);
   if (shadowMode !== 'original') await applyShadowSource();   // 母本被删则自动回退
   await renderPractice();

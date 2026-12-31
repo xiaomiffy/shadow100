@@ -4,6 +4,7 @@
 //   · 字幕模式：normalizeTextMode / filterEnglishLines
 //   · 课程搜索与筛选：normalizeSearch / searchLibrary / filterLessons
 //   · 按句练习次数：sentencePracticeCounts
+//   · 多次录音分组：recordingGroups
 //   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
 //   · A-B 区间循环：abRangeValid / abLoopStep
 //   · 自动跟读状态机：autoShadowStart / autoShadowNext / autoShadowRecordMs / autoShadowRange
@@ -51,6 +52,48 @@ function sentencePracticeCounts(records) {
     counts[i] = (counts[i] || 0) + 1;
   });
   return counts;
+}
+
+// ---------- 多次录音保留：按句分组 ----------
+// 把同一课的全部录音按句归组，每句里的多次录音按时间从早到晚编号（第1遍、第2遍…），
+// 展示时每组内最新一遍排最前。旧记录 / 整课录音没有有效 sentenceIndex，统一放进 whole，不改动原数据。
+// 返回 {
+//   whole: [rec...],                                  // 无有效 sentenceIndex，按时间倒序
+//   sentences: [{ index, text, count, takes }],        // 只有有录音的句子，按句序号升序
+//   total                                             // 参与分组的记录总数
+// }
+// takes = [{ rec, take, latest }]，按时间倒序，take 为从 1 开始的遍数，latest 仅最新一遍为 true。
+function recordingGroups(records, entries) {
+  const list = (Array.isArray(records) ? records : []).filter(r => r && typeof r === 'object');
+  const ents = Array.isArray(entries) ? entries : [];
+  const whole = [];
+  const bySentence = new Map();
+  list.forEach(r => {
+    const i = r.sentenceIndex;
+    if (Number.isInteger(i) && i >= 0) {
+      if (!bySentence.has(i)) bySentence.set(i, []);
+      bySentence.get(i).push(r);
+    } else {
+      whole.push(r);
+    }
+  });
+  const asc = (a, b) => {
+    const ta = Number(a.time) || 0;
+    const tb = Number(b.time) || 0;
+    if (ta !== tb) return ta - tb;
+    return (Number(a.id) || 0) - (Number(b.id) || 0);
+  };
+  whole.sort((a, b) => -asc(a, b));   // 新的在前；同一时间按 id 倒序
+
+  const sentences = Array.from(bySentence.keys()).sort((a, b) => a - b).map(index => {
+    const chron = bySentence.get(index).slice().sort(asc);
+    const takes = chron.map((rec, k) => ({ rec, take: k + 1, latest: k === chron.length - 1 })).reverse();
+    const e = ents[index];
+    const text = typeof e === 'string' ? e : (e && typeof e.text === 'string' ? e.text : '');
+    return { index, text, count: takes.length, takes };
+  });
+
+  return { whole, sentences, total: list.length };
 }
 
 // ==========================================================================
@@ -698,7 +741,7 @@ if (typeof module !== 'undefined' && module.exports) {
     TEXT_TABS, TEXT_TYPE_NAME,
     TEXT_MODES, normalizeTextMode, filterEnglishLines,
     normalizeSearch, categoryMatches, lessonMatches, searchLibrary, filterLessons,
-    sentencePracticeCounts,
+    sentencePracticeCounts, recordingGroups,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
     sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,
     abRangeValid, abLoopStep,
