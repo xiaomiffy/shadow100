@@ -162,12 +162,23 @@ function renderLyricsBody(raw) {
   if (shadowMode !== 'original') {
     html += '<div class="lrc-note">正在跟读你自己的录音，歌词不同步，仅供阅读。</div>';
   }
+  const clickable = shadowMode === 'original';   // 跟读自己录音时歌词不同步，不可点跳
   html += curLyrics.head.map(t => `<div class="lrc-head">${escHtml(t)}</div>`).join('');
   html += curLyrics.entries.map((e, i) =>
-    `<div class="lrc-line" data-i="${i}">${escHtml(e.text)}`
+    `<div class="lrc-line${clickable ? ' clickable' : ''}" data-i="${i}"${clickable ? ' role="button" title="跳到这一句"' : ''}>${escHtml(e.text)}`
     + e.extra.map(x => `<div class="lrc-extra">${escHtml(x)}</div>`).join('') + '</div>'
   ).join('');
   return html;
+}
+
+// 点歌词某一句：跳到该句起点（暂停时只跳转并高亮，播放时继续播；录音中同样生效）
+function seekToLyricLine(i) {
+  if (shadowMode !== 'original' || !curLyrics || !curLyrics.synced) return;
+  const entry = curLyrics.entries[i];
+  if (!entry || !hasPlayableAudio(currentLesson)) return;
+  const audio = document.getElementById('audio');
+  audio.currentTime = entry.time;
+  syncLyricsHighlight(true);
 }
 
 // 播放时同步高亮 + 自动滚动（用户手动滑动后 3.5 秒内不抢滚动）
@@ -279,6 +290,12 @@ function setupTexts() {
   const panel = document.getElementById('text-panel');
   ['touchstart', 'wheel', 'mousedown'].forEach(ev =>
     panel.addEventListener(ev, () => { lrcLockUntil = Date.now() + 3500; }, { passive: true }));
+
+  // 点击可跳转的歌词行 → 跳到该句起点
+  panel.addEventListener('click', e => {
+    const line = e.target.closest('.lrc-line.clickable');
+    if (line) seekToLyricLine(parseInt(line.dataset.i, 10));
+  });
 
   setupTextImport();
 }

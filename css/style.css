@@ -535,6 +535,8 @@ select:focus-visible,
   border-left: 4px solid transparent; border-radius: 6px;
   transition: color .2s, background .2s;
 }
+.lrc-line.clickable { cursor: pointer; }
+.lrc-line.clickable:active { background: var(--accent-soft); }
 .lrc-line.active {
   color: var(--text); font-weight: 700;
   background: var(--accent-soft);
