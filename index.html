@@ -172,6 +172,12 @@
           <div id="shadow-now" class="shadow-now hidden"></div>
         </div>
 
+        <div id="text-mode-bar" class="text-mode-bar hidden" role="group" aria-label="字幕显示模式">
+          <span class="mode-label">字幕</span>
+          <button type="button" data-text-mode="bilingual" onclick="setTextMode('bilingual')" aria-pressed="true">双语</button>
+          <button type="button" data-text-mode="en" onclick="setTextMode('en')" aria-pressed="false">英文</button>
+          <button type="button" data-text-mode="blind" onclick="setTextMode('blind')" aria-pressed="false">盲听</button>
+        </div>
         <div id="text-tabs" class="text-tabs">
           <button data-tab="vocab" onclick="toggleTextTab('vocab')">📝 生词</button>
           <button data-tab="lyrics" onclick="toggleTextTab('lyrics')">🎵 歌词</button>

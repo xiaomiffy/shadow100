@@ -36,6 +36,28 @@ function changeTextSize(delta) {
   applyTextSize();
 }
 
+// ---------- 字幕模式：双语（默认）/ 英文 / 盲听 ----------
+let textMode = (typeof normalizeTextMode === 'function')
+  ? normalizeTextMode(typeof getTextMode === 'function' ? getTextMode() : null)
+  : 'bilingual';
+
+function updateTextModeUI() {
+  document.querySelectorAll('#text-mode-bar [data-text-mode]').forEach(b => {
+    const active = b.dataset.textMode === textMode;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function setTextMode(mode) {
+  const next = normalizeTextMode(mode);
+  if (next === textMode) return;
+  textMode = next;
+  if (typeof saveTextMode === 'function') saveTextMode(textMode);
+  updateTextModeUI();
+  renderTextPanel();     // 内容没变时内部会跳过；模式变了 key 不同，立即重建
+}
+
 // 歌词解析（parseLyrics / lyricIndexAt 等纯函数见 core.js）
 
 function lessonText(field) {
@@ -165,17 +187,19 @@ function renderLyricsBody() {
   const lyr = getLessonLyrics();
   if (!lyr) return '';
   if (!lyr.synced) {
-    return lyr.lines.map(t => `<div class="lrc-plain">${escHtml(t)}</div>`).join('');
+    const lines = textMode === 'en' ? filterEnglishLines(lyr.lines) : lyr.lines;
+    return lines.map(t => `<div class="lrc-plain">${escHtml(t)}</div>`).join('');
   }
   let html = '';
   if (shadowMode !== 'original') {
     html += '<div class="lrc-note">正在跟读你自己的录音，歌词不同步，仅供阅读。</div>';
   }
   const clickable = lyricsFollowsAudio();   // 跟读录音 / 交替播放录音时不可点跳
+  const showExtra = textMode === 'bilingual';   // 英文模式：隐藏中文翻译
   html += lyr.head.map(t => `<div class="lrc-head">${escHtml(t)}</div>`).join('');
   html += lyr.entries.map((e, i) =>
     `<div class="lrc-line${clickable ? ' clickable' : ''}" data-i="${i}"${clickable ? ' role="button" title="跳到这一句"' : ''}>${escHtml(e.text)}`
-    + e.extra.map(x => `<div class="lrc-extra">${escHtml(x)}</div>`).join('') + '</div>'
+    + (showExtra ? e.extra.map(x => `<div class="lrc-extra">${escHtml(x)}</div>`).join('') : '') + '</div>'
   ).join('');
   return html;
 }
@@ -205,7 +229,7 @@ function seekToLyricLine(i) {
 
 // 播放时同步高亮 + 自动滚动（用户手动滑动后 3.5 秒内不抢滚动）
 function syncLyricsHighlight(force) {
-  if (activeTextTab !== 'lyrics' || !curLyrics || !curLyrics.synced) return;
+  if (activeTextTab !== 'lyrics' || !curLyrics || !curLyrics.synced || textMode === 'blind') return;
   const body = document.getElementById('text-body');
   if (!body) return;
   const audio = document.getElementById('audio');
@@ -251,6 +275,14 @@ let panelKey = '';
 
 // 录音时不隐藏文字：打开着的「生词 / 歌词」继续显示，歌词继续随播放同步，
 // 另外在录音期间显示“录音中”提示条，并给页面加上 is-recording 标记（面板略微收矮，让停止按钮留在屏幕里）
+// 盲听模式下歌词面板的占位内容（不显示任何歌词文字）
+const BLIND_BODY = '<div class="text-blind">'
+  + '<div class="blind-icon" aria-hidden="true">🙈</div>'
+  + '<div class="blind-title">盲听模式</div>'
+  + '<div class="blind-desc">歌词已隐藏，先专注听声音。<br>需要对照时切回「英文」或「双语」。</div>'
+  + '<button type="button" onclick="setTextMode(\'en\')">显示英文歌词</button>'
+  + '</div>';
+
 function renderTextPanel() {
   const panel = document.getElementById('text-panel');
   const hint = document.getElementById('record-hint');
@@ -261,6 +293,10 @@ function renderTextPanel() {
     b.classList.toggle('empty', !lessonText(TEXT_TABS[t].field).trim());
   });
 
+  // 只有这一课带歌词时才需要字幕模式切换
+  const modeBar = document.getElementById('text-mode-bar');
+  if (modeBar) modeBar.classList.toggle('hidden', !lessonText('lyrics').trim());
+
   hint.classList.toggle('hidden', !isRecording);
   document.body.classList.toggle('is-recording', !!isRecording);
 
@@ -270,11 +306,14 @@ function renderTextPanel() {
   const raw = lessonText(def.field);
   const altLock = (typeof isAltRecordPhase === 'function' && isAltRecordPhase()) ? 'alt-rec' : '';
   const autoLock = (typeof isAutoShadowActive === 'function' && isAutoShadowActive()) ? 'auto' : '';
-  const key = [activeTextTab, currentLesson.id, raw.length, raw.slice(0, 24), shadowMode, altLock, autoLock].join('|');
+  const key = [activeTextTab, currentLesson.id, raw.length, raw.slice(0, 24), shadowMode, altLock, autoLock, textMode].join('|');
   if (panelKey === key && panel.style.display === 'block') return;   // 内容没变：保持现状（含滚动位置）
+  const blind = activeTextTab === 'lyrics' && textMode === 'blind';
   let body, chips = '';
   if (!raw.trim()) {
     body = `<div class="text-empty">这一课还没有导入「${def.label}」。<br>回到首页，点「📝 导入生词/歌词」导入。</div>`;
+  } else if (blind) {
+    body = BLIND_BODY;
   } else if (activeTextTab === 'lyrics') {
     body = renderLyricsBody();
   } else {
@@ -288,14 +327,15 @@ function renderTextPanel() {
 
   panel.innerHTML =
     `<div class="text-head"><span>${def.icon} ${def.label}</span>`
-    + `<span class="size-ctl"><button onclick="changeTextSize(-2)" aria-label="缩小字号">A−</button>`
-    + `<button onclick="changeTextSize(2)" aria-label="放大字号">A+</button></span></div>`
+    + (blind ? '' : `<span class="size-ctl"><button onclick="changeTextSize(-2)" aria-label="缩小字号">A−</button>`
+      + `<button onclick="changeTextSize(2)" aria-label="放大字号">A+</button></span>`)
+    + '</div>'
     + chips
     + `<div class="text-body" id="text-body">${body}</div>`;
   panel.style.display = 'block';
   panelKey = key;
   applyTextSize();
-  if (activeTextTab === 'lyrics') syncLyricsHighlight(true);
+  if (activeTextTab === 'lyrics' && !blind) syncLyricsHighlight(true);
 }
 
 // 点“开始录音”时：打开着的面板回到开头（歌词从第一句开始跟），
@@ -316,6 +356,7 @@ function setupTexts() {
   let font;
   try { font = localStorage.getItem('shadow_ipa'); } catch (_) {}
   setIpaFont(font, false);
+  updateTextModeUI();
   // 播放进度 → 歌词高亮
   const audio = document.getElementById('audio');
   audio.addEventListener('timeupdate', () => syncLyricsHighlight(false));

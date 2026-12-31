@@ -453,6 +453,22 @@ select:focus-visible,
 /* ==========================================================================
    练习页：生词 / 歌词（默认全部关闭，一次只开一个）
    ========================================================================== */
+.text-mode-bar {
+  display: flex; align-items: center; gap: 6px;
+  margin-bottom: 10px;
+}
+.text-mode-bar .mode-label {
+  flex-shrink: 0; font-size: 13px; font-weight: 600; color: var(--text-dim);
+}
+.text-mode-bar button {
+  flex: 1; min-width: 0; height: 34px; padding: 0 8px;
+  background: var(--surface); border: 1px solid var(--border); color: var(--text-dim);
+  border-radius: var(--radius-s); font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.text-mode-bar button:active { background: var(--surface-2); }
+.text-mode-bar button.active { background: var(--accent); border-color: var(--accent-text); color: var(--accent-ink); }
+
 .text-tabs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: var(--sp-3); }
 .text-tabs button {
   height: 46px;
@@ -500,6 +516,17 @@ select:focus-visible,
   white-space: pre-wrap; word-break: break-word;
 }
 .text-empty { padding: 28px 8px; text-align: center; font-size: 14px; line-height: 1.8; color: var(--text-faint); }
+
+/* 盲听模式：歌词面板只显示占位提示，不出现任何歌词文字 */
+.text-blind { padding: 20px 8px 12px; text-align: center; }
+.text-blind .blind-icon { font-size: 34px; line-height: 1; }
+.text-blind .blind-title { margin-top: 8px; font-size: 16px; font-weight: 800; color: var(--text); }
+.text-blind .blind-desc { margin-top: 6px; font-size: 13px; line-height: 1.7; color: var(--text-dim); }
+.text-blind button {
+  margin-top: 14px; height: 36px; padding: 0 18px;
+  background: var(--accent); border: 1px solid var(--accent-text); color: var(--accent-ink);
+  border-radius: var(--radius-s); font-size: 13px; font-weight: 700; cursor: pointer;
+}
 
 /* 生词：分类小节 + 词条 */
 .v-chips {

@@ -43,3 +43,12 @@ function openSettings() {
 applyTheme(getTheme());
 // 原生桥有时在页面脚本执行之后才就绪，稍后再同步一次
 document.addEventListener('DOMContentLoaded', () => setTimeout(() => applyTheme(getTheme()), 300));
+
+// 字幕显示模式（双语 / 英文 / 盲听）：这里只负责持久化，界面逻辑在 texts.js
+const TEXT_MODE_KEY = 'shadow_text_mode';
+function getTextMode() {
+  try { return localStorage.getItem(TEXT_MODE_KEY); } catch (e) { return null; }
+}
+function saveTextMode(mode) {
+  try { localStorage.setItem(TEXT_MODE_KEY, mode); } catch (e) {}
+}

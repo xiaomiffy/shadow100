@@ -1,6 +1,7 @@
 // ==========================================================================
 // core.js —— 纯逻辑层（无 DOM / 无 IndexedDB / 无全局 UI 状态）
 //   · 歌词解析：parseLyrics / lyricIndexAt / splitInlineBilingual
+//   · 字幕模式：normalizeTextMode / filterEnglishLines
 //   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
 //   · A-B 区间循环：abRangeValid / abLoopStep
 //   · 自动跟读状态机：autoShadowStart / autoShadowNext / autoShadowRecordMs / autoShadowRange
@@ -17,6 +18,21 @@ const TEXT_TABS = {
   lyrics: { field: 'lyrics',    label: '歌词', icon: '🎵' }
 };
 const TEXT_TYPE_NAME = { vocab: '生词', lyrics: '歌词' };
+
+// ---------- 字幕显示模式 ----------
+//   bilingual：双语（英文 + 下方中文，默认）
+//   en：英文（隐藏中文翻译；与时间无关的纯中文行也隐藏）
+//   blind：盲听（不显示歌词）
+const TEXT_MODES = ['bilingual', 'en', 'blind'];
+function normalizeTextMode(mode) {
+  return TEXT_MODES.includes(mode) ? mode : 'bilingual';
+}
+// 没有时间标签的纯文本歌词：英文模式只保留含英文字母的行；全被滤掉时退回原文，避免一片空白
+function filterEnglishLines(lines) {
+  const arr = Array.isArray(lines) ? lines : [];
+  const kept = arr.filter(t => /[A-Za-z]/.test(String(t == null ? '' : t)));
+  return kept.length ? kept : arr.slice();
+}
 
 // ==========================================================================
 // 歌词解析（规则见 texts.js 顶部注释）
@@ -480,6 +496,7 @@ function computeStats(records, now) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     TEXT_TABS, TEXT_TYPE_NAME,
+    TEXT_MODES, normalizeTextMode, filterEnglishLines,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
     sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,
     abRangeValid, abLoopStep,
