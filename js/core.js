@@ -2,6 +2,7 @@
 // core.js —— 纯逻辑层（无 DOM / 无 IndexedDB / 无全局 UI 状态）
 //   · 歌词解析：parseLyrics / lyricIndexAt / splitInlineBilingual
 //   · 字幕模式：normalizeTextMode / filterEnglishLines
+//   · 课程搜索与筛选：normalizeSearch / searchLibrary / filterLessons
 //   · 按句练习次数：sentencePracticeCounts
 //   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
 //   · A-B 区间循环：abRangeValid / abLoopStep
@@ -298,6 +299,58 @@ function autoShadowRange(entries, index, duration) {
 }
 
 // ==========================================================================
+// 课程搜索与筛选（首页按标题跨文件夹搜索；分类页按标题筛当前文件夹）
+// ==========================================================================
+// 关键词归一化：转小写、全角空格转半角、去首尾空白
+function normalizeSearch(s) {
+  return String(s == null ? '' : s).replace(/\u3000/g, ' ').trim().toLowerCase();
+}
+
+// 文件夹（分类）是否匹配关键词
+function categoryMatches(cat, query) {
+  const q = normalizeSearch(query);
+  if (!q) return true;
+  return normalizeSearch(cat && cat.name).includes(q);
+}
+
+// 课程是否匹配关键词：标题 / 册-课号（如 1-05）/ 中文册课（第1册第5课）
+function lessonMatches(lesson, query) {
+  const q = normalizeSearch(query);
+  if (!q) return true;
+  const l = lesson || {};
+  if (normalizeSearch(l.title).includes(q)) return true;
+  const num = `${l.book}-${String(l.lesson).padStart(2, '0')}`;
+  if (num.includes(q) || `${l.book}-${l.lesson}`.includes(q)) return true;
+  const cn = `第${l.book}册第${l.lesson}课`;
+  if (cn.includes(q.replace(/\s+/g, ''))) return true;
+  return false;
+}
+
+// 首页搜索：文件夹按名称匹配；课程跨文件夹按标题/课号匹配，并带上所属文件夹名
+function searchLibrary(categories, lessons, query) {
+  const q = normalizeSearch(query);
+  const cats = Array.isArray(categories) ? categories : [];
+  const all = Array.isArray(lessons) ? lessons : [];
+  if (!q) return { query: '', categories: cats.slice(), lessons: [] };
+  const catName = {};
+  cats.forEach(c => { catName[c.id] = c.name || ''; });
+  const matched = all
+    .filter(l => lessonMatches(l, q))
+    .map(l => ({ lesson: l, categoryName: catName[l.categoryId || 1] || '' }))
+    .sort((a, b) => (a.lesson.categoryId || 1) - (b.lesson.categoryId || 1)
+      || (a.lesson.book || 0) - (b.lesson.book || 0)
+      || (a.lesson.lesson || 0) - (b.lesson.lesson || 0));
+  return { query: q, categories: cats.filter(c => categoryMatches(c, q)), lessons: matched };
+}
+
+// 分类页筛选：按标题/课号过滤当前文件夹的课程；空关键词返回全部
+function filterLessons(lessons, query) {
+  const list = Array.isArray(lessons) ? lessons : [];
+  if (!normalizeSearch(query)) return list.slice();
+  return list.filter(l => lessonMatches(l, query));
+}
+
+// ==========================================================================
 // 文本导入计划（生词 / 歌词 TXT、LRC）
 // ==========================================================================
 // 按文件名识别类型
@@ -513,6 +566,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     TEXT_TABS, TEXT_TYPE_NAME,
     TEXT_MODES, normalizeTextMode, filterEnglishLines,
+    normalizeSearch, categoryMatches, lessonMatches, searchLibrary, filterLessons,
     sentencePracticeCounts,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
     sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,

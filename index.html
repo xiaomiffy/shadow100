@@ -24,7 +24,13 @@
           <span><b id="stat-lessons">0</b>课程</span>
           <span><b id="stat-records">0</b>练习</span>
         </div>
+        <div class="search-box">
+          <span class="search-ico">🔍</span>
+          <input id="home-search" type="text" placeholder="搜索课程标题或文件夹" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="搜索课程标题或文件夹">
+          <button id="home-search-clear" class="search-clear hidden" type="button" onclick="clearHomeSearch()" aria-label="清空搜索">✕</button>
+        </div>
         <div id="category-list"></div>
+        <div id="home-search-results"></div>
         <button class="btn-big" onclick="openStats()">📊 练习统计</button>
         <button class="btn-big btn-zip" onclick="openZipImport()">📦 一键导入压缩包（语音 + 歌词 + 生词）</button>
         <div class="btn-row">
@@ -92,6 +98,11 @@
         </div>
         <button id="btn-manage" onclick="toggleManage()" class="manage-btn">✎ 管理</button>
       </header>
+      <div class="search-box cat-search-box">
+        <span class="search-ico">🔍</span>
+        <input id="cat-search" type="text" placeholder="筛选本文件夹的课程标题" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="筛选本文件夹的课程标题">
+        <button id="cat-search-clear" class="search-clear hidden" type="button" onclick="clearCatSearch()" aria-label="清空筛选">✕</button>
+      </div>
       <div id="lesson-list" class="lesson-list"></div>
     </div>
 

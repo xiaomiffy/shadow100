@@ -22,6 +22,7 @@ let showAllRecords = false;      // 当前是否展开查看全部练习记录
 async function init() {
   await ensureCategory(DEFAULT_CATEGORY);
   await renderHome();
+  setupSearch();
   setupImport();
   setupTexts();
   setupZipImport();
@@ -1164,12 +1165,13 @@ function getLastLesson(categoryId, lessonIds) {
   return null;
 }
 
-function goHome() { stopAutoShadow(''); stopAlternate(); clearABLoop(); showView('home'); renderHome(); }
+function goHome() { stopAutoShadow(''); stopAlternate(); clearABLoop(); resetSearchInputs(); showView('home'); renderHome(); }
 
 function goCategory() {
   stopAutoShadow('');
   stopAlternate();
   clearABLoop();
+  resetSearchInputs();
   if (currentCategory) {
     showView('category');
     renderCategory();
@@ -1273,7 +1275,8 @@ function toggleManage() {
   renderCategory();
 }
 
-// ========== 首页（分类列表） ==========
+// ========== 首页（分类列表 + 搜索） ==========
+// 搜索：文件夹按名称匹配；课程跨文件夹按标题/课号匹配（结果带所属文件夹，点开直接练）。
 async function renderHome() {
   const { categories, lessons, records, countMap } = await getStats();
 
@@ -1281,10 +1284,16 @@ async function renderHome() {
   document.getElementById('stat-lessons').textContent = lessons.length;
   document.getElementById('stat-records').textContent = records.length;
 
+  const input = document.getElementById('home-search');
+  const clearBtn = document.getElementById('home-search-clear');
+  const query = normalizeSearch(input ? input.value : '');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !query);
+  const res = searchLibrary(categories, lessons, query);
+
   const container = document.getElementById('category-list');
   container.innerHTML = '';
 
-  categories.sort((a, b) => a.time - b.time).forEach(cat => {
+  res.categories.sort((a, b) => a.time - b.time).forEach(cat => {
     const catLessons = lessons.filter(l => (l.categoryId || 1) === cat.id);
     const totalPractice = catLessons.reduce((sum, l) => sum + (countMap[l.id] || 0), 0);
     const done = catLessons.filter(l => (countMap[l.id] || 0) >= TARGET).length;
@@ -1315,15 +1324,81 @@ async function renderHome() {
     };
     container.appendChild(div);
   });
+
+  const resultBox = document.getElementById('home-search-results');
+  resultBox.innerHTML = '';
+  if (!query) return;
+
+  if (res.lessons.length) {
+    const head = document.createElement('div');
+    head.className = 'search-head';
+    head.textContent = `课程（${res.lessons.length}）`;
+    resultBox.appendChild(head);
+    res.lessons.forEach(({ lesson, categoryName }) => {
+      const count = countMap[lesson.id] || 0;
+      const num = `${lesson.book}-${String(lesson.lesson).padStart(2, '0')}`;
+      const title = lesson.title || `第${lesson.lesson}课`;
+      const div = document.createElement('div');
+      div.className = 'search-lesson-item';
+      div.innerHTML =
+        `<div class="sli-num">${escHtml(num)}</div>` +
+        `<div class="sli-info"><div class="sli-title">${escHtml(title)}</div>` +
+        `<div class="sli-sub">${escHtml(categoryName || '未分类')} · 已练 ${count}/${TARGET}</div></div>` +
+        `<div class="cat-arrow">›</div>`;
+      div.onclick = () => openPractice(lesson.id);
+      resultBox.appendChild(div);
+    });
+  }
+
+  if (!res.categories.length && !res.lessons.length) {
+    const empty = document.createElement('div');
+    empty.className = 'search-empty';
+    const kw = input ? input.value.trim() : '';
+    empty.textContent = `没有找到和「${kw}」匹配的文件夹或课程`;
+    resultBox.appendChild(empty);
+  }
+}
+
+// 清空首页搜索 / 分类页筛选
+function clearHomeSearch() {
+  const inp = document.getElementById('home-search');
+  if (inp) inp.value = '';
+  renderHome();
+}
+function clearCatSearch() {
+  const inp = document.getElementById('cat-search');
+  if (inp) inp.value = '';
+  renderCategory();
+}
+// 离开页面时清掉搜索词，回来看到完整列表（不影响每个文件夹各自记住的上次课程）
+function resetSearchInputs() {
+  const h = document.getElementById('home-search');
+  const c = document.getElementById('cat-search');
+  if (h) h.value = '';
+  if (c) c.value = '';
+}
+function setupSearch() {
+  const h = document.getElementById('home-search');
+  const c = document.getElementById('cat-search');
+  [h, c].forEach(inp => {
+    if (!inp) return;
+    inp.addEventListener('input', () => {
+      if (inp === h) renderHome(); else renderCategory();
+    });
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { inp.value = ''; inp.dispatchEvent(new Event('input')); inp.blur(); }
+    });
+  });
 }
 
 function openCategory(catId) {
   currentCategory = catId;
+  resetSearchInputs();
   showView('category');
   renderCategory();
 }
 
-// ========== 分类页（课程网格） ==========
+// ========== 分类页（课程网格 + 按标题筛选） ==========
 async function renderCategory() {
   const cats = await getAllCategories();
   const cat = cats.find(c => c.id === currentCategory);
@@ -1332,24 +1407,41 @@ async function renderCategory() {
   const lessons = await getLessonsByCategory(cat.id);
   const { countMap } = await getStats();
 
+  const input = document.getElementById('cat-search');
+  const clearBtn = document.getElementById('cat-search-clear');
+  const query = normalizeSearch(input ? input.value : '');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !query);
+  const shown = filterLessons(lessons, query);
+
   document.getElementById('cat-title').textContent = cat.name;
-  document.getElementById('cat-sub').textContent = `${lessons.length} 个课程`;
+  document.getElementById('cat-sub').textContent = query
+    ? `筛选到 ${shown.length} / ${lessons.length} 个课程`
+    : `${lessons.length} 个课程`;
 
   const container = document.getElementById('lesson-list');
   container.innerHTML = '';
 
   if (lessons.length === 0) {
-    container.innerHTML = '<p style="grid-column:1/-1;text-align:center;color:#64748b;padding:40px 0;">这个分类还没有课程，点首页的「导入新内容」</p>';
+    container.innerHTML = '<p class="search-empty" style="grid-column:1/-1;">这个分类还没有课程，点首页的「导入新内容」</p>';
+    return;
+  }
+  if (shown.length === 0) {
+    const p = document.createElement('div');
+    p.className = 'search-empty';
+    p.style.gridColumn = '1/-1';
+    p.textContent = `没有找到和「${input ? input.value.trim() : ''}」匹配的课程`;
+    container.appendChild(p);
     return;
   }
 
   const lastId = getLastLesson(cat.id, lessons.map(l => l.id));
 
-  lessons.sort((a, b) => a.book - b.book || a.lesson - b.lesson).forEach(lesson => {
+  shown.sort((a, b) => a.book - b.book || a.lesson - b.lesson).forEach(lesson => {
     const count = countMap[lesson.id] || 0;
     const isLast = lesson.id === lastId;
     const div = document.createElement('div');
     div.className = 'lesson-item' + (count >= TARGET ? ' done' : '') + (manageMode ? ' managing' : '') + (isLast ? ' last' : '');
+    div.title = lesson.title || `第${lesson.book}册 第${lesson.lesson}课`;
     div.innerHTML = `
       <div class="num">${lesson.book}-${String(lesson.lesson).padStart(2, '0')}</div>
       <div class="cnt">${count}/${TARGET}</div>
@@ -1359,9 +1451,9 @@ async function renderCategory() {
     container.appendChild(div);
   });
 
-  // 自动滚动到“上次读到”的课程，不用自己往下翻着找
+  // 自动滚动到“上次读到”的课程，不用自己往下翻着找（筛选时不滚动，免得跳位置）
   const lastEl = container.querySelector('.lesson-item.last');
-  if (lastEl) lastEl.scrollIntoView({ behavior: 'auto', block: 'center' });
+  if (lastEl && !query) lastEl.scrollIntoView({ behavior: 'auto', block: 'center' });
 }
 
 // ========== 删除 ==========
@@ -1391,6 +1483,7 @@ async function delCategory(catId) {
 // ========== 练习页 ==========
 async function openPractice(id) {
   stopAutoShadow('');   // 换课前先停掉自动跟读（已录部分照常保存）
+  resetSearchInputs();  // 从搜索结果/筛选进入课程后，回到上一页看到完整列表
   currentLesson = await getLesson(id);
   if (!currentLesson) return;
   stopAlternate(true);   // 换课停止交替播放（不恢复旧课音频源）
