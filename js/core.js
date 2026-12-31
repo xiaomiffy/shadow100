@@ -1,0 +1,336 @@
+// ==========================================================================
+// core.js —— 纯逻辑层（无 DOM / 无 IndexedDB / 无全局 UI 状态）
+//   · 歌词解析：parseLyrics / lyricIndexAt / splitInlineBilingual
+//   · 文本导入计划：detectTextType / matchLessonForFile / planTextImport ...
+//   · ZIP 导入计划：classifyZipPaths / planZipImport
+//   · 练习统计：dayKey / computeStats
+// 浏览器里以普通脚本加载（全局函数），Node 里可通过 require 直接测试。
+// 需在 texts.js / zipimport.js / app.js 之前加载。
+// ==========================================================================
+
+// ---------- 课程文本字段 ----------
+const TEXT_TABS = {
+  vocab:  { field: 'vocabText', label: '生词', icon: '📝' },
+  lyrics: { field: 'lyrics',    label: '歌词', icon: '🎵' }
+};
+const TEXT_TYPE_NAME = { vocab: '生词', lyrics: '歌词' };
+
+// ==========================================================================
+// 歌词解析（规则见 texts.js 顶部注释）
+// ==========================================================================
+const LRC_LEAD = /^((?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]\s*)+)(.*)$/;
+const LRC_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+const LRC_META = /^\[(?:ti|ar|al|by|au|length|re|ve|tool|la|#)\s*[:：]/i;
+const LRC_WORDTAG = /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g;
+const CJK_ANY = /[\u3400-\u9fff\uf900-\ufaff]/;
+const LATIN_ANY = /[A-Za-z]/;
+const isCjkOnly = t => CJK_ANY.test(t) && !LATIN_ANY.test(t);
+
+// 同一行里“英文 + 中文”连在一起：拆成 [英文, 中文]；拆不开就原样返回
+function splitInlineBilingual(text) {
+  const m = CJK_ANY.exec(text);
+  if (!m || m.index < 3) return [text];
+  const en = text.slice(0, m.index).replace(/[\s\-–—:：|\/]+$/, '');
+  const zh = text.slice(m.index).trim();
+  if (!/[A-Za-z]{2,}/.test(en) || !zh) return [text];
+  const zhLike = (zh.match(/[\u3400-\u9fff\uf900-\ufaff，。！？、；：“”‘’（）…—\s]/g) || []).length;
+  if (zhLike / zh.length < 0.6) return [text];
+  return [en, zh];
+}
+
+function parseLyrics(raw) {
+  const lines = String(raw || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  const entries = [], head = [], plain = [];
+  let offset = 0, anyTime = false, lastExtra = null;
+
+  lines.forEach(line => {
+    const t = line.trim();
+    if (!t) return;
+    const om = /^\[offset\s*:\s*([+-]?\d+)\s*\]/i.exec(t);
+    if (om) { offset = parseInt(om[1], 10) / 1000; return; }
+    if (LRC_META.test(t)) return;
+
+    const lead = LRC_LEAD.exec(t);
+    if (lead) {
+      anyTime = true;
+      const clean = lead[2].replace(LRC_WORDTAG, '').replace(/\s+/g, ' ').trim();
+      const parts = splitInlineBilingual(clean);
+      const content = parts[0];
+      const extra = parts.slice(1);
+      lastExtra = extra;
+      if (!content) return;
+      const tags = lead[1].match(LRC_TAG) || [];
+      tags.forEach(tag => {
+        LRC_TAG.lastIndex = 0;
+        const m = LRC_TAG.exec(tag);
+        LRC_TAG.lastIndex = 0;
+        const frac = m[3] ? parseFloat('0.' + m[3]) : 0;
+        const time = Math.max(0, parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + frac - offset);
+        entries.push({ time, text: content, extra });
+      });
+    } else {
+      plain.push(t);
+      if (lastExtra) lastExtra.push(t); else head.push(t);
+    }
+  });
+
+  if (!anyTime || entries.length === 0) return { synced: false, lines: plain };
+
+  entries.forEach(e => { e.extra = e.extra.slice(); });
+  entries.sort((a, b) => a.time - b.time);
+
+  // 合并：同一时刻的中英文行 / 紧跟在英文后面的纯中文行 → 并成一句
+  const merged = [];
+  entries.forEach(e => {
+    const prev = merged[merged.length - 1];
+    if (prev) {
+      const dt = e.time - prev.time;
+      const sameMoment = dt < 0.05;
+      const zhAfterEn = isCjkOnly(e.text) && LATIN_ANY.test(prev.text) && dt <= 12;
+      if (sameMoment && isCjkOnly(prev.text) && LATIN_ANY.test(e.text)) {
+        e.time = prev.time;
+        e.extra = [prev.text, ...prev.extra, ...e.extra];
+        merged[merged.length - 1] = e;
+        return;
+      }
+      if (sameMoment || zhAfterEn) { prev.extra.push(e.text, ...e.extra); return; }
+    }
+    merged.push(e);
+  });
+  return { synced: true, entries: merged, head };
+}
+
+// 二分查找：当前时间应该高亮哪一句（提前 0.25 秒）
+function lyricIndexAt(entries, t) {
+  const x = t + 0.25;
+  let lo = 0, hi = entries.length - 1, ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (entries[mid].time <= x) { ans = mid; lo = mid + 1; } else { hi = mid - 1; }
+  }
+  return ans;
+}
+
+// ==========================================================================
+// 文本导入计划（生词 / 歌词 TXT、LRC）
+// ==========================================================================
+// 按文件名识别类型
+function detectTextType(name) {
+  const n = String(name).toLowerCase();
+  if (/\.lrc$/.test(n)) return 'lyrics';
+  if (/生词|词汇|单词/.test(n)) return 'vocab';
+  if (/歌词|课文|原文|同步/.test(n)) return 'lyrics';
+  if (/(?:^|[^a-z])vocab(?:ulary)?(?![a-z])/.test(n)) return 'vocab';
+  if (/(?:^|[^a-z])(?:lrc|lyrics?)(?![a-z])/.test(n)) return 'lyrics';
+  return '';
+}
+
+// 课号：默认取第一个数字，也可以选“最后一个数字”
+function lessonNumFromName(name, rule) {
+  const groups = String(name).replace(/\.[^.]+$/, '').match(/\d+/g);
+  if (!groups) return null;
+  return parseInt(rule === 'last' ? groups[groups.length - 1] : groups[0], 10);
+}
+
+function labelOfLesson(l) {
+  return `${l.book}-${String(l.lesson).padStart(2, '0')} ${l.title || ''}`.trim();
+}
+
+// 内容像 LRC（有时间标签）
+function looksLikeLrc(text) {
+  const lines = String(text).split(/\r?\n/).filter(l => l.trim());
+  if (!lines.length) return false;
+  const timed = lines.filter(l => /^\s*\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(l)).length;
+  return timed >= 3 && timed / lines.length >= 0.3;
+}
+
+const TYPE_WORDS_RE = /生词|词汇|单词|歌词|课文|原文|同步|(^|[^a-z])(?:lrc|lyrics?|vocab(?:ulary)?)(?![a-z])/gi;
+function stripTypeWords(s) { return String(s).replace(TYPE_WORDS_RE, (m, pre) => (pre !== undefined ? pre : '') + ' '); }
+function normKey(s) { return String(s).toLowerCase().replace(/[^a-z0-9\u3400-\u9fff\uf900-\ufaff]+/g, ''); }
+
+// 建立两张对应表：课号 → 课程；名称 → 课程（重名作废）
+function buildLessonLookup(lessons) {
+  const byNum = {}, byTitle = new Map();
+  lessons.slice().sort((a, b) => a.id - b.id).forEach(l => {
+    if (!byNum[l.lesson]) byNum[l.lesson] = l;
+    const k = normKey(l.title || '');
+    if (k.length >= 4) byTitle.set(k, byTitle.has(k) ? null : l);
+  });
+  return { byNum, byTitle };
+}
+
+// 先看“去掉类型字样后的文件名”是否和某课名称一致；否则按课号
+function matchLessonForFile(name, lookup, numRule) {
+  const base = String(name).replace(/\.[^.]+$/, '');
+  const key = normKey(stripTypeWords(base));
+  if (key.length >= 4) {
+    const l = lookup.byTitle.get(key);
+    if (l) return { lesson: l, how: 'name', num: l.lesson, status: 'ok' };
+  }
+  const num = lessonNumFromName(name, numRule);
+  if (num === null) return { lesson: null, num: null, status: 'nonum' };
+  const l = lookup.byNum[num];
+  return l ? { lesson: l, how: 'num', num, status: 'ok' } : { lesson: null, num, status: 'nolesson' };
+}
+
+// 生成导入计划（只计算，不写库）
+function planTextImport(files, lookup, fallbackType, numRule) {
+  const rows = [];
+  const upd = new Map();
+  const counts = { vocab: 0, lyrics: 0 };
+  let overwrite = 0;
+
+  files.forEach(f => {
+    const type = detectTextType(f.name) || (f.hint ? detectTextType(f.hint) : '') || (looksLikeLrc(f.text) ? 'lyrics' : '') || fallbackType || '';
+    const row = { name: f.name, type, num: null, lesson: null, how: '', status: 'ok', note: '' };
+
+    if (!type) { row.status = 'notype'; rows.push(row); return; }
+    if (!f.text.trim()) { row.status = 'empty'; rows.push(row); return; }
+    const mt = matchLessonForFile(f.name, lookup, numRule);
+    row.num = mt.num;
+    if (mt.status !== 'ok') { row.status = mt.status; rows.push(row); return; }
+
+    const lesson = mt.lesson;
+    const field = TEXT_TABS[type].field;
+    row.lesson = lesson; row.how = mt.how;
+    let u = upd.get(lesson.id);
+    if (!u) { u = { lesson, fields: {} }; upd.set(lesson.id, u); }
+    if (u.fields[field] !== undefined) row.note = '同一课同类型有多个文件，以后面的为准';
+    else if (typeof lesson[field] === 'string' && lesson[field].trim()) { row.note = '覆盖已有内容'; overwrite++; }
+    u.fields[field] = f.text.replace(/\r\n?/g, '\n').replace(/^\uFEFF/, '').replace(/\s+$/, '');
+    counts[type]++;
+    rows.push(row);
+  });
+
+  return { rows, updates: [...upd.values()].map(u => ({ id: u.lesson.id, fields: u.fields })), counts, overwrite };
+}
+
+// ==========================================================================
+// ZIP 导入计划
+// ==========================================================================
+const ZIP_AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac'];
+const ZIP_TEXT_EXT = ['lrc', 'txt'];
+const ZIP_MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac' };
+
+function hasPlayableAudio(l) { return !!l && ((l.audioBlob instanceof Blob) || !!l.audioUri); }
+function zipExt(name) { const m = /\.([A-Za-z0-9]+)$/.exec(name); return m ? m[1].toLowerCase() : ''; }
+function zipBase(path) { return String(path).split('/').pop(); }
+function zipDir(path) { const i = String(path).lastIndexOf('/'); return i >= 0 ? String(path).slice(0, i) : ''; }
+
+function classifyZipPaths(paths) {
+  const audio = [], text = [], ignored = [];
+  paths.forEach(p => {
+    const base = zipBase(p);
+    if (!base || p.endsWith('/')) return;
+    const low = base.toLowerCase();
+    if (/^__macosx\//i.test(p) || p.split('/').some(seg => seg.toLowerCase() === '__macosx')
+        || base.startsWith('.') || low === 'thumbs.db' || low === 'desktop.ini') { ignored.push(p); return; }
+    const ext = zipExt(base);
+    if (ZIP_AUDIO_EXT.includes(ext)) audio.push(p);
+    else if (ZIP_TEXT_EXT.includes(ext)) text.push(p);
+    else ignored.push(p);
+  });
+  const nat = (a, b) => a.localeCompare(b, 'zh', { numeric: true });
+  audio.sort(nat); text.sort(nat);
+  return { audio, text, ignored };
+}
+
+function planZipImport(audioPaths, textFiles, existing, numRule) {
+  const existMap = new Map();
+  existing.forEach(l => { const k = normKey(l.title || ''); if (k && !existMap.has(k)) existMap.set(k, l); });
+  const seen = new Set();
+  const audio = [];
+  let count = 0;
+  audioPaths.forEach(path => {
+    const name = zipBase(path);
+    const title = name.replace(/\.[^.]+$/, '');
+    const key = normKey(title);
+    const m = name.match(/(\d+)/);
+    const lesson = m ? parseInt(m[1], 10) : count + 1;
+    const ex = key ? existMap.get(key) : null;
+    const fix = !!ex && !hasPlayableAudio(ex);
+    const dup = !!key && ((!!ex && !fix) || seen.has(key));
+    audio.push({ path, name, title, lesson, dup, fix, fixId: fix ? ex.id : null, mime: ZIP_MIME[zipExt(name)] || 'audio/mpeg' });
+    if (!dup) { if (key) seen.add(key); if (!fix) count++; }
+  });
+
+  const virtual = audio.filter(a => !a.dup && !a.fix).map((a, i) => ({ id: 1e9 + i, lesson: a.lesson, book: 1, title: a.title }));
+  const lookup = buildLessonLookup(existing.concat(virtual));
+  const textPlan = planTextImport(textFiles, lookup, 'vocab', numRule);
+
+  return { audio, newCount: audio.filter(a => !a.dup && !a.fix).length, fixCount: audio.filter(a => a.fix).length, dupCount: audio.filter(a => a.dup).length, textPlan };
+}
+
+// 导入备份前的结构校验：只检查顶层结构与条目 id，返回错误文案或 null
+function validateBackup(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return '备份内容格式错误';
+  const { categories, lessons, records } = data;
+  if (!Array.isArray(categories) || !Array.isArray(lessons) || !Array.isArray(records)) {
+    return '备份缺少 categories / lessons / records 列表';
+  }
+  const badEntry = arr => arr.some(x => !x || typeof x !== 'object' || typeof x.id !== 'number');
+  if (badEntry(categories) || badEntry(lessons) || badEntry(records)) return '备份里的数据条目缺少有效 id';
+  return null;
+}
+
+// ==========================================================================
+// 练习统计
+// ==========================================================================
+// 当天零点时间戳（本地时区）
+function dayKey(ts) {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+// 连续天数口径：今天练过从今天数；今天还没练则从昨天往前数（不断链）
+function computeStats(records, now) {
+  const dayMap = {};
+  records.forEach(r => {
+    const k = dayKey(r.time);
+    if (!dayMap[k]) dayMap[k] = { count: 0, seconds: 0 };
+    dayMap[k].count++;
+    dayMap[k].seconds += (r.duration || 0);
+  });
+  const days = Object.keys(dayMap).map(Number).sort((a, b) => a - b);
+  const totalDays = days.length;
+
+  const todayKey = dayKey(now);
+  const yesterdayKey = todayKey - 86400000;
+  let streak = 0;
+  if (days.length > 0) {
+    let cursor;
+    if (dayMap[todayKey]) cursor = todayKey;
+    else if (dayMap[yesterdayKey]) cursor = yesterdayKey;
+    else cursor = null;
+    while (cursor !== null && dayMap[cursor]) {
+      streak++;
+      cursor -= 86400000;
+    }
+  }
+
+  let best = 0, run = 0, prev = null;
+  days.forEach(d => {
+    if (prev !== null && d - prev === 86400000) run++;
+    else run = 1;
+    if (run > best) best = run;
+    prev = d;
+  });
+
+  const totalSeconds = records.reduce((s, r) => s + (r.duration || 0), 0);
+  const today = dayMap[todayKey] || { count: 0, seconds: 0 };
+  return { dayMap, days, totalDays, streak, best, totalSeconds, todayKey, today };
+}
+
+// Node 测试入口（浏览器里 module 不存在，整段跳过）
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    TEXT_TABS, TEXT_TYPE_NAME,
+    parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
+    detectTextType, lessonNumFromName, labelOfLesson, looksLikeLrc,
+    stripTypeWords, normKey, buildLessonLookup, matchLessonForFile, planTextImport,
+    ZIP_AUDIO_EXT, ZIP_TEXT_EXT, ZIP_MIME,
+    hasPlayableAudio, zipExt, zipBase, zipDir, classifyZipPaths, planZipImport,
+    validateBackup, dayKey, computeStats
+  };
+}

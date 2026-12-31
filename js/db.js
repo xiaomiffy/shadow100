@@ -124,11 +124,11 @@ async function deleteLesson(id) {
     const tx = db.transaction(['lessons', 'records'], 'readwrite');
     tx.objectStore('lessons').delete(id);
     const idx = tx.objectStore('records').index('lessonId');
-    const cursorReq = idx.openCursor(null);
+    const cursorReq = idx.openCursor(IDBKeyRange.only(id));   // 只扫这一课的录音
     cursorReq.onsuccess = e => {
       const cursor = e.target.result;
       if (cursor) {
-        if (cursor.value.lessonId === id) cursor.delete();
+        cursor.delete();
         cursor.continue();
       }
     };

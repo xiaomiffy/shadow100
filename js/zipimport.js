@@ -5,20 +5,10 @@
 //   · 压缩包里放在子文件夹也行；文件夹名带“歌词/生词”也能帮助识别类型
 //   · 已经导入过的语音（同名）自动跳过，不会重复；不会删除或覆盖任何已有的语音和录音
 //   · 中文文件名：UTF-8 或 GBK（Windows 自带压缩常见）都能正确解出
-// 需要在 db.js、texts.js 之后、app.js 之前加载。
+// 需要在 core.js、db.js、texts.js 之后、app.js 之前加载。
 // ==========================================================================
 
-const ZIP_AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac'];
-const ZIP_TEXT_EXT = ['lrc', 'txt'];
-const ZIP_MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac' };
-const ZIP_WARN_SIZE = 250 * 1024 * 1024;      // 压缩包超过这个大小会提醒拆分（手机内存有限）
 
-// 课程有没有可播放的语音：audioBlob 必须是真正的 Blob（从旧备份恢复的课程里它会是个空对象），或者有 audioUri
-function hasPlayableAudio(l) { return !!l && ((l.audioBlob instanceof Blob) || !!l.audioUri); }
-
-function zipExt(name) { const m = /\.([A-Za-z0-9]+)$/.exec(name); return m ? m[1].toLowerCase() : ''; }
-function zipBase(path) { return String(path).split('/').pop(); }
-function zipDir(path) { const i = String(path).lastIndexOf('/'); return i >= 0 ? String(path).slice(0, i) : ''; }
 
 // 文件名解码：有 UTF-8 标记的由 JSZip 自己处理；没有标记的先试 UTF-8，不行再按 GBK
 function decodeZipName(bytes) {
@@ -30,54 +20,8 @@ function decodeZipName(bytes) {
   }
 }
 
-// 把压缩包里的路径分成：语音 / 文本 / 忽略（文件夹、__MACOSX、隐藏文件、图片等）
-function classifyZipPaths(paths) {
-  const audio = [], text = [], ignored = [];
-  paths.forEach(p => {
-    const base = zipBase(p);
-    if (!base || p.endsWith('/')) return;                                   // 文件夹本身
-    const low = base.toLowerCase();
-    if (/^__macosx\//i.test(p) || p.split('/').some(seg => seg.toLowerCase() === '__macosx')
-        || base.startsWith('.') || low === 'thumbs.db' || low === 'desktop.ini') { ignored.push(p); return; }
-    const ext = zipExt(base);
-    if (ZIP_AUDIO_EXT.includes(ext)) audio.push(p);
-    else if (ZIP_TEXT_EXT.includes(ext)) text.push(p);
-    else ignored.push(p);
-  });
-  const nat = (a, b) => a.localeCompare(b, 'zh', { numeric: true });
-  audio.sort(nat); text.sort(nat);
-  return { audio, text, ignored };
-}
-
-// 生成导入计划（只计算，不写库）
-//   audioPaths：压缩包里的语音路径；textFiles：[{ name, hint, text }]；existing：该文件夹里已有的课程
-function planZipImport(audioPaths, textFiles, existing, numRule) {
-  const existMap = new Map();
-  existing.forEach(l => { const k = normKey(l.title || ''); if (k && !existMap.has(k)) existMap.set(k, l); });
-  const seen = new Set();
-  const audio = [];
-  let count = 0;
-  audioPaths.forEach(path => {
-    const name = zipBase(path);
-    const title = name.replace(/\.[^.]+$/, '');
-    const key = normKey(title);
-    const m = name.match(/(\d+)/);
-    const lesson = m ? parseInt(m[1], 10) : count + 1;           // 和“导入语音”同一规则：第一个数字，没有就按顺序
-    const ex = key ? existMap.get(key) : null;
-    const fix = !!ex && !hasPlayableAudio(ex);                       // 课程已存在但没有语音（比如从备份恢复的）→ 补回
-    const dup = !!key && ((!!ex && !fix) || seen.has(key));          // 已有语音 / 压缩包里重名 → 跳过
-    audio.push({ path, name, title, lesson, dup, fix, fixId: fix ? ex.id : null, mime: ZIP_MIME[zipExt(name)] || 'audio/mpeg' });
-    if (!dup) { if (key) seen.add(key); if (!fix) count++; }
-  });
-
-  // 文本要对应的课程 = 已有的课程 + 这次将新建的课程（用虚拟课程占位，id 很大，保证已有课程优先）
-  const virtual = audio.filter(a => !a.dup && !a.fix).map((a, i) => ({ id: 1e9 + i, lesson: a.lesson, book: 1, title: a.title }));
-  const lookup = buildLessonLookup(existing.concat(virtual));
-  const textPlan = planTextImport(textFiles, lookup, 'vocab', numRule);
-
-  return { audio, newCount: audio.filter(a => !a.dup && !a.fix).length, fixCount: audio.filter(a => a.fix).length, dupCount: audio.filter(a => a.dup).length, textPlan };
-}
-
+// 分类、匹配、计划等纯函数见 core.js（classifyZipPaths、planZipImport 等）
+const ZIP_WARN_SIZE = 250 * 1024 * 1024;      // 压缩包超过这个大小会提醒拆分（手机内存有限）
 // ==========================================================================
 // 界面
 // ==========================================================================

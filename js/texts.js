@@ -3,13 +3,9 @@
 //   · 练习页两个按钮「生词」「歌词」，默认全部关闭，点开才显示，一次只开一个；录音时也可以看着歌词跟读
 //   · 导入：首页「导入生词/歌词」，一次选多个 TXT，按文件名自动识别类型和课号
 // 数据存在课程对象里：vocabText（字符串）、lyrics（字符串）
-// 需要在 db.js、privacy.js（escHtml）之后、app.js 之前加载。
+// 需要在 core.js、db.js、privacy.js（escHtml）之后、app.js 之前加载。
 // ==========================================================================
 
-const TEXT_TABS = {
-  vocab:  { field: 'vocabText', label: '生词', icon: '📝' },
-  lyrics: { field: 'lyrics',    label: '歌词', icon: '🎵' }
-};
 const TEXT_SIZE_KEY = 'shadow_text_size';
 const TEXT_SIZE_MIN = 14, TEXT_SIZE_MAX = 36, TEXT_SIZE_DEFAULT = 20;   // 默认就比较大
 const TEXT_MAX_FILE = 1024 * 1024;                                       // 单个文本文件上限 1MB
@@ -39,108 +35,7 @@ function changeTextSize(delta) {
   applyTextSize();
 }
 
-// ==========================================================================
-// 歌词解析：直接吃网上下载的现成 LRC，常见写法都支持：
-//   · [mm:ss.xx] / [mm:ss.xxx] / [mm:ss] / [mm:ss:xx] / 一行多个时间标签 / [offset:ms]
-//   · 元信息行 [ti:] [ar:] [al:] [by:] 等自动忽略；逐词标签 <00:12.90> 自动去掉
-//   · 英文和中文用【同一个时间标签】各占一行 → 合并成一句（中文显示在英文下面）
-//   · 纯中文行紧跟在英文行后面（时间稍晚几秒）→ 同样并成翻译
-//   · 同一行里“英文 + 中文”连在一起 → 自动拆开
-//   · 没有任何时间标签 → 当普通课文显示（不同步）
-//   · 没带时间标签的行（比如单独一行的翻译）并到上一句下面；第一句之前的行当小标题
-// ==========================================================================
-const LRC_LEAD = /^((?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]\s*)+)(.*)$/;
-const LRC_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
-const LRC_META = /^\[(?:ti|ar|al|by|au|length|re|ve|tool|la|#)\s*[:：]/i;
-const LRC_WORDTAG = /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g;
-const CJK_ANY = /[\u3400-\u9fff\uf900-\ufaff]/;
-const LATIN_ANY = /[A-Za-z]/;
-const isCjkOnly = t => CJK_ANY.test(t) && !LATIN_ANY.test(t);
-
-// 同一行里“英文 + 中文”连在一起：拆成 [英文, 中文]；拆不开（或不像翻译）就原样返回
-function splitInlineBilingual(text) {
-  const m = CJK_ANY.exec(text);
-  if (!m || m.index < 3) return [text];
-  const en = text.slice(0, m.index).replace(/[\s\-–—:：|\/]+$/, '');
-  const zh = text.slice(m.index).trim();
-  if (!/[A-Za-z]{2,}/.test(en) || !zh) return [text];
-  const zhLike = (zh.match(/[\u3400-\u9fff\uf900-\ufaff，。！？、；：“”‘’（）…—\s]/g) || []).length;
-  if (zhLike / zh.length < 0.6) return [text];       // 英文句子里只是夹了个中文词，不拆
-  return [en, zh];
-}
-
-function parseLyrics(raw) {
-  const lines = String(raw || '').replace(/^\uFEFF/, '').split(/\r?\n/);
-  const entries = [], head = [], plain = [];
-  let offset = 0, anyTime = false, lastExtra = null;
-
-  lines.forEach(line => {
-    const t = line.trim();
-    if (!t) return;
-    const om = /^\[offset\s*:\s*([+-]?\d+)\s*\]/i.exec(t);
-    if (om) { offset = parseInt(om[1], 10) / 1000; return; }
-    if (LRC_META.test(t)) return;
-
-    const lead = LRC_LEAD.exec(t);
-    if (lead) {
-      anyTime = true;
-      const clean = lead[2].replace(LRC_WORDTAG, '').replace(/\s+/g, ' ').trim();
-      const parts = splitInlineBilingual(clean);
-      const content = parts[0];
-      const extra = parts.slice(1);
-      lastExtra = extra;
-      if (!content) return;                           // 只有时间没有文字的行：忽略
-      const tags = lead[1].match(LRC_TAG) || [];
-      tags.forEach(tag => {
-        LRC_TAG.lastIndex = 0;
-        const m = LRC_TAG.exec(tag);
-        LRC_TAG.lastIndex = 0;
-        const frac = m[3] ? parseFloat('0.' + m[3]) : 0;
-        const time = Math.max(0, parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + frac - offset);
-        entries.push({ time, text: content, extra });
-      });
-    } else {
-      plain.push(t);
-      if (lastExtra) lastExtra.push(t); else head.push(t);
-    }
-  });
-
-  if (!anyTime || entries.length === 0) return { synced: false, lines: plain };
-
-  entries.forEach(e => { e.extra = e.extra.slice(); });   // 一行多标签时各自独立，免得合并时互相影响
-  entries.sort((a, b) => a.time - b.time);
-
-  // 合并：同一时刻的中英文行 / 紧跟在英文后面的纯中文行 → 并成一句
-  const merged = [];
-  entries.forEach(e => {
-    const prev = merged[merged.length - 1];
-    if (prev) {
-      const dt = e.time - prev.time;
-      const sameMoment = dt < 0.05;
-      const zhAfterEn = isCjkOnly(e.text) && LATIN_ANY.test(prev.text) && dt <= 12;   // 纯中文行紧跟在英文行后面 = 翻译
-      if (sameMoment && isCjkOnly(prev.text) && LATIN_ANY.test(e.text)) {     // 中文在前、英文在后：以英文为主
-        e.time = prev.time;
-        e.extra = [prev.text, ...prev.extra, ...e.extra];
-        merged[merged.length - 1] = e;
-        return;
-      }
-      if (sameMoment || zhAfterEn) { prev.extra.push(e.text, ...e.extra); return; }
-    }
-    merged.push(e);
-  });
-  return { synced: true, entries: merged, head };
-}
-
-// 二分查找：当前时间应该高亮哪一句（略微提前 0.25 秒，视觉上更跟手）
-function lyricIndexAt(entries, t) {
-  const x = t + 0.25;
-  let lo = 0, hi = entries.length - 1, ans = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (entries[mid].time <= x) { ans = mid; lo = mid + 1; } else { hi = mid - 1; }
-  }
-  return ans;
-}
+// 歌词解析（parseLyrics / lyricIndexAt 等纯函数见 core.js）
 
 function lessonText(field) {
   const l = currentLesson;
@@ -390,102 +285,8 @@ function setupTexts() {
 
 // ==========================================================================
 // 导入：生词 / 歌词（TXT、LRC）
+// 识别 / 匹配 / 计划等纯逻辑见 core.js（detectTextType、planTextImport 等）
 // ==========================================================================
-const TEXT_TYPE_NAME = { vocab: '生词', lyrics: '歌词' };
-
-// 按文件名识别类型（英文关键词用“前后不是字母”判断，这样 05_vocab.txt 这种下划线命名也能识别）
-//   含「生词 / 词汇 / 单词」或 vocab → 生词；含「歌词 / 课文 / 原文 / 同步」或 .lrc → 歌词（中文关键词优先）
-function detectTextType(name) {
-  const n = String(name).toLowerCase();
-  if (/\.lrc$/.test(n)) return 'lyrics';
-  if (/生词|词汇|单词/.test(n)) return 'vocab';
-  if (/歌词|课文|原文|同步/.test(n)) return 'lyrics';
-  if (/(?:^|[^a-z])vocab(?:ulary)?(?![a-z])/.test(n)) return 'vocab';
-  if (/(?:^|[^a-z])(?:lrc|lyrics?)(?![a-z])/.test(n)) return 'lyrics';
-  return '';
-}
-
-// 课号：取文件名里的第一个数字（默认，和“导入语音”的规则一致），也可以选“最后一个数字”
-function lessonNumFromName(name, rule) {
-  const groups = String(name).replace(/\.[^.]+$/, '').match(/\d+/g);
-  if (!groups) return null;
-  return parseInt(rule === 'last' ? groups[groups.length - 1] : groups[0], 10);
-}
-
-function labelOfLesson(l) {
-  return `${l.book}-${String(l.lesson).padStart(2, '0')} ${l.title || ''}`.trim();
-}
-
-// 内容像 LRC（有时间标签）：文件名里没写类型时，据此判断为歌词
-function looksLikeLrc(text) {
-  const lines = String(text).split(/\r?\n/).filter(l => l.trim());
-  if (!lines.length) return false;
-  const timed = lines.filter(l => /^\s*\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(l)).length;
-  return timed >= 3 && timed / lines.length >= 0.3;
-}
-
-// 去掉文件名里表示类型的字样（生词/歌词/课文…，英文 lrc/lyrics/vocab 只在前后不是字母时才算），再拿去和语音文件名比较
-const TYPE_WORDS_RE = /生词|词汇|单词|歌词|课文|原文|同步|(^|[^a-z])(?:lrc|lyrics?|vocab(?:ulary)?)(?![a-z])/gi;
-function stripTypeWords(s) { return String(s).replace(TYPE_WORDS_RE, (m, pre) => (pre !== undefined ? pre : '') + ' '); }
-function normKey(s) { return String(s).toLowerCase().replace(/[^a-z0-9\u3400-\u9fff\uf900-\ufaff]+/g, ''); }
-
-// 建立两张对应表：课号 → 课程；名称 → 课程（名称 = 导入语音时的文件名，和下载的 lrc/txt 同名时最准）
-function buildLessonLookup(lessons) {
-  const byNum = {}, byTitle = new Map();
-  lessons.slice().sort((a, b) => a.id - b.id).forEach(l => {
-    if (!byNum[l.lesson]) byNum[l.lesson] = l;
-    const k = normKey(l.title || '');
-    if (k.length >= 4) byTitle.set(k, byTitle.has(k) ? null : l);   // 重名则作废，避免误配
-  });
-  return { byNum, byTitle };
-}
-
-// 先看“去掉类型字样后的文件名”是否和某课的名称完全一致；否则按课号
-function matchLessonForFile(name, lookup, numRule) {
-  const base = String(name).replace(/\.[^.]+$/, '');
-  const key = normKey(stripTypeWords(base));
-  if (key.length >= 4) {
-    const l = lookup.byTitle.get(key);
-    if (l) return { lesson: l, how: 'name', num: l.lesson, status: 'ok' };
-  }
-  const num = lessonNumFromName(name, numRule);
-  if (num === null) return { lesson: null, num: null, status: 'nonum' };
-  const l = lookup.byNum[num];
-  return l ? { lesson: l, how: 'num', num, status: 'ok' } : { lesson: null, num, status: 'nolesson' };
-}
-
-// 生成导入计划（只计算，不写库）
-function planTextImport(files, lookup, fallbackType, numRule) {
-  const rows = [];
-  const upd = new Map();                      // lessonId -> { lesson, fields }
-  const counts = { vocab: 0, lyrics: 0 };
-  let overwrite = 0;
-
-  files.forEach(f => {
-    // 类型：文件名（.lrc / 关键词）→ 所在文件夹名（f.hint）→ 内容像 LRC → 默认类型
-    const type = detectTextType(f.name) || (f.hint ? detectTextType(f.hint) : '') || (looksLikeLrc(f.text) ? 'lyrics' : '') || fallbackType || '';
-    const row = { name: f.name, type, num: null, lesson: null, how: '', status: 'ok', note: '' };
-
-    if (!type) { row.status = 'notype'; rows.push(row); return; }
-    if (!f.text.trim()) { row.status = 'empty'; rows.push(row); return; }
-    const mt = matchLessonForFile(f.name, lookup, numRule);
-    row.num = mt.num;
-    if (mt.status !== 'ok') { row.status = mt.status; rows.push(row); return; }
-
-    const lesson = mt.lesson;
-    const field = TEXT_TABS[type].field;
-    row.lesson = lesson; row.how = mt.how;
-    let u = upd.get(lesson.id);
-    if (!u) { u = { lesson, fields: {} }; upd.set(lesson.id, u); }
-    if (u.fields[field] !== undefined) row.note = '同一课同类型有多个文件，以后面的为准';
-    else if (typeof lesson[field] === 'string' && lesson[field].trim()) { row.note = '覆盖已有内容'; overwrite++; }
-    u.fields[field] = f.text.replace(/\r\n?/g, '\n').replace(/^\uFEFF/, '').replace(/\s+$/, '');
-    counts[type]++;
-    rows.push(row);
-  });
-
-  return { rows, updates: [...upd.values()].map(u => ({ id: u.lesson.id, fields: u.fields })), counts, overwrite };
-}
 
 let textImp = { files: [], lookup: { byNum: {}, byTitle: new Map() } };
 

@@ -223,13 +223,6 @@ function openStats() { showView('stats'); renderStats(); }
 let statsCat = 'all';   // 统计页当前查看的文件夹：'all' 或分类id
 function setStatsCat(v) { statsCat = v; renderStats(); }
 
-// 当天零点时间戳（本地时区）
-function dayKey(ts) {
-  const d = new Date(ts);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
-}
-
 async function renderStats() {
   const { records: allRecords, lessons, categories } = await getStats();
 
@@ -260,44 +253,9 @@ async function renderStats() {
     records = allRecords.filter(r => ids.has(r.lessonId));
   }
 
-  // 按天聚合：哪些天练过 + 每天总时长
-  const dayMap = {};
-  records.forEach(r => {
-    const k = dayKey(r.time);
-    if (!dayMap[k]) dayMap[k] = { count: 0, seconds: 0 };
-    dayMap[k].count++;
-    dayMap[k].seconds += (r.duration || 0);
-  });
-  const days = Object.keys(dayMap).map(Number).sort((a, b) => a - b);
-
-  const totalDays = days.length;
-
-  // 连续天数：从今天（或昨天，今天还没练不断链）往回数
-  let streak = 0;
-  const todayKey = dayKey(Date.now());
-  const yesterdayKey = todayKey - 86400000;
-  if (days.length > 0) {
-    let cursor;
-    if (dayMap[todayKey]) cursor = todayKey;
-    else if (dayMap[yesterdayKey]) cursor = yesterdayKey;
-    else cursor = null;
-    while (cursor !== null && dayMap[cursor]) {
-      streak++;
-      cursor -= 86400000;
-    }
-  }
-
-  // 最长连续记录
-  let best = 0, run = 0, prev = null;
-  days.forEach(d => {
-    if (prev !== null && d - prev === 86400000) run++;
-    else run = 1;
-    if (run > best) best = run;
-    prev = d;
-  });
-
-  // 累计时长
-  const totalSeconds = records.reduce((s, r) => s + (r.duration || 0), 0);
+  // 按天聚合 / 连续天数 / 最长连续 / 累计时长（纯计算见 core.js computeStats）
+  const { dayMap, days, totalDays, streak, best, totalSeconds, todayKey, today }
+    = computeStats(records, Date.now());
   const totalMinutes = Math.round(totalSeconds / 60);
   let hoursText;
   if (totalMinutes >= 60) {
@@ -319,13 +277,12 @@ async function renderStats() {
   document.getElementById('st-streak').textContent = streak;
 
   // 今日练习时长（自然日，按本地时区）
-  const todaySeconds = (dayMap[todayKey] || { seconds: 0 }).seconds;
-  const todayMinutes = Math.round(todaySeconds / 60);
+  const todayMinutes = Math.round(today.seconds / 60);
   document.getElementById('st-today').textContent =
     todayMinutes >= 60
       ? `${Math.floor(todayMinutes / 60)} 小时 ${todayMinutes % 60} 分钟`
       : `${todayMinutes} 分钟`;
-  document.getElementById('st-today-count').textContent = (dayMap[todayKey] || { count: 0 }).count;
+  document.getElementById('st-today-count').textContent = today.count;
   document.getElementById('st-hours').textContent = hoursText;
   document.getElementById('st-count').textContent = records.length;
   document.getElementById('st-best').textContent = best;
@@ -374,7 +331,7 @@ async function renderHome() {
     div.innerHTML = `
       <div class="cat-icon">${catLessons.length ? '📁' : '📂'}</div>
       <div class="cat-info">
-        <div class="cat-name">${cat.name}</div>
+        <div class="cat-name">${escHtml(cat.name)}</div>
         <div class="cat-sub">${catLessons.length}课 · ${totalPractice}次练习${done ? ` · ${done}达标` : ''}</div>
       </div>
       <div class="cat-arrow">›</div>
@@ -604,13 +561,16 @@ async function toggleRecord() {
     };
 
     mediaRecorder.onstop = async () => {
-      const blob = new Blob(audioChunks, { type: 'audio/webm' });
+      // 按实际录制格式保存（WebView 可能回落成 audio/mp4），不要写死 webm
+      const mimeType = (mediaRecorder && mediaRecorder.mimeType) || 'audio/webm';
+      const blob = new Blob(audioChunks, { type: mimeType });
       const duration = (Date.now() - recordStartTime) / 1000;
 
       const records = await getRecordsByLesson(currentLesson.id);
       const record = {
         lessonId: currentLesson.id,
-        attempt: records.length + 1,
+        // 删除过记录后 length+1 会和已有序号重复，这里取当前最大序号 +1
+        attempt: records.reduce((m, r) => Math.max(m, r.attempt || 0), 0) + 1,
         blob: blob,
         duration: duration,
         time: Date.now()
@@ -723,9 +683,11 @@ async function nativeSaveBlob(blob, filename, mimeType) {
   const nat = getNativeUtils();
   if (!nat) {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(blob);
+    a.href = url;
     a.download = filename;
     a.click();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
     return null;
   }
   await nat.saveBegin({ filename, mimeType: mimeType || blob.type || 'application/octet-stream' });
@@ -740,6 +702,7 @@ async function nativeSaveBlob(blob, filename, mimeType) {
 
 // ========== 录音操作（单实例播放器） ==========
 let playAudio = null;      // 当前播放的 Audio 对象
+let playUrl = null;        // 当前播放使用的 blob URL，停止时释放
 let playingId = null;      // 正在播放的记录 id
 
 function resetPlayUI() {
@@ -754,6 +717,10 @@ function stopPlayback() {
     playAudio.pause();
     playAudio.currentTime = 0;
     playAudio = null;
+  }
+  if (playUrl) {
+    try { URL.revokeObjectURL(playUrl); } catch (e) {}
+    playUrl = null;
   }
   resetPlayUI();
 }
@@ -772,8 +739,8 @@ async function togglePlayRecord(id) {
   const rec = records.find(r => r.id === id);
   if (!rec || !rec.blob) return;
 
-  const url = URL.createObjectURL(rec.blob);
-  playAudio = new Audio(url);
+  playUrl = URL.createObjectURL(rec.blob);
+  playAudio = new Audio(playUrl);
   playingId = id;
 
   // 高亮当前行 + 按钮变 ⏸
@@ -792,8 +759,10 @@ async function downloadRecord(id) {
   const rec = records.find(r => r.id === id);
   if (rec && rec.blob) {
     try {
-      const fname = `${currentLesson.title || '练习'}-第${rec.attempt}次.webm`;
-      const path = await nativeSaveBlob(rec.blob, fname, 'audio/webm');
+      // 兼容旧记录（可能是 webm）；新记录按实际 blob 类型取扩展名
+      const ext = ((rec.blob.type || '').split('/')[1] || 'webm').split(';')[0];
+      const fname = `${currentLesson.title || '练习'}-第${rec.attempt}次.${ext}`;
+      const path = await nativeSaveBlob(rec.blob, fname, rec.blob.type || 'audio/webm');
       if (path) alert(`已保存到：${path}`);
     } catch (e) {
       alert('保存失败: ' + (e && e.message ? e.message : e));
@@ -859,9 +828,9 @@ function renderQueue() {
     audioQueue.forEach(q => {
       const size = q.file ? (q.file.size / 1024 / 1024).toFixed(1) + 'M' : ((q.size || 0) / 1024 / 1024).toFixed(1) + 'M';
       html += `<div class="queue-item">
-        <span class="q-name">${q.name}</span>
+        <span class="q-name">${escHtml(q.name)}</span>
         <span class="q-size">${size}</span>
-        <button class="q-del" onclick="removeQueueItem('audio', '${q.name.replace(/'/g, "\\'")}')">✕</button>
+        <button class="q-del" data-name="${escHtml(q.name)}" onclick="removeQueueItem('audio', this.dataset.name)">✕</button>
       </div>`;
     });
   }
@@ -878,7 +847,7 @@ function renderCategoryOptions() {
     cats.sort((a, b) => a.time - b.time);
     select.innerHTML =
       `<option value="__new__">➕ 新建分类…</option>` +
-      cats.map(c => `<option value="${c.id}" ${c.name === DEFAULT_CATEGORY ? 'selected' : ''}>${c.name}</option>`).join('');
+      cats.map(c => `<option value="${c.id}" ${c.name === DEFAULT_CATEGORY ? 'selected' : ''}>${escHtml(c.name)}</option>`).join('');
     // 默认选中「新建分类」时显示输入框
     toggleNewCategoryBox();
   });
@@ -962,6 +931,8 @@ function setupBackup() {
       const dataFile = zip.file('backup.json');
       if (!dataFile) { alert('这不是有效的备份文件（缺少 backup.json）'); return; }
       const data = JSON.parse(await dataFile.async('string'));
+      const invalid = validateBackup(data);
+      if (invalid) { alert('这不是有效的备份文件：' + invalid); return; }
 
       await clearAll();
       for (const cat of data.categories || []) await putCategory(cat);

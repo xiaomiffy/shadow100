@@ -35,7 +35,7 @@ function privacyHtml() {
     {
       h: '一、适用范围与开发者信息',
       p: [
-        `本政策适用于安卓应用「影子100」（包名 com.shadow.english，当前版本 v${escHtml(ver)}）。`,
+        `本政策适用于安卓应用「影子100」（包名 io.github.xiaomiffy.shadow100.offline，当前版本 v${escHtml(ver)}）。`,
         `开发者：${legalField(LEGAL.DEVELOPER_NAME)}`,
         `维护仓库：github.com/xiaomiffy/shadow100`
       ]
