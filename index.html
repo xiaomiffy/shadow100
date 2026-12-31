@@ -358,6 +358,15 @@
             <span class="ipa-sample">/ˈθɪətə/</span><span class="theme-name">朗文风格</span>
           </button>
         </div>
+        <div class="section-label" style="margin-top:24px">录音处理</div>
+        <div class="settings-list">
+          <div class="settings-row" id="trim-toggle-row" role="switch" aria-checked="true" onclick="toggleTrimSilence()">
+            <span>自动去除首尾静音</span>
+            <span id="trim-toggle-val" class="val on">已开启</span>
+          </div>
+        </div>
+        <div class="goal-hint">开启后，新录的录音回放、交替播放、跟读自己的录音时自动跳过开头和结尾的空白（只裁头尾，不动句中停顿）。录音文件本身不改动，旧录音照旧整段播放。</div>
+
         <div class="section-label" style="margin-top:24px">每日学习目标</div>
         <div class="goal-form">
           <div class="goal-form-row">

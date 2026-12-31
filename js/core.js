@@ -6,6 +6,7 @@
 //   · 按句练习次数：sentencePracticeCounts
 //   · 多次录音分组：recordingGroups
 //   · 录音波形：normalizeWavePeaks / appendWavePeak / wavePeaksFromSamples
+//   · 去首尾静音：detectSilenceTrim / normalizeTrimRange / trimmedWavePeaks
 //   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
 //   · A-B 区间循环：abRangeValid / abLoopStep
 //   · 自动跟读状态机：autoShadowStart / autoShadowNext / autoShadowRecordMs / autoShadowRange
@@ -155,6 +156,61 @@ function wavePeaksFromSamples(samples, buckets) {
     out[b] = sanitizeWavePeak(peak);
   }
   return normalizeWavePeaks(out, n);
+}
+
+// ---------- 自动去除首尾静音 ----------
+// 用录音峰值（0..1）找开口起点和收尾点：只裁开头/结尾的空白，中间的换气停顿不动。
+// 规则保守：阈值按本段最大值相对判断；连续静音至少 2 个桶（约 0.1s）才裁；
+// 两侧各留 1 个桶余量，避免切掉起音和尾音；最多裁掉 85%，剩下太短就整段不动。
+// 返回保留区间占整段录音的比例 { start, end }（0..1）；不值得裁或判断不了返回 null。
+const TRIM_SILENCE_LEVEL = 0.08;
+const TRIM_MIN_SILENCE = 2;
+const TRIM_PAD = 1;
+const TRIM_MAX_REMOVE_RATIO = 0.85;
+function detectSilenceTrim(peaks) {
+  const src = (Array.isArray(peaks) || ArrayBuffer.isView(peaks)) ? Array.from(peaks).map(sanitizeWavePeak) : [];
+  if (src.length < 3) return null;
+  let mx = 0;
+  src.forEach(v => { if (v > mx) mx = v; });
+  if (mx <= 0.001) return null;                 // 整段几乎无声：不裁
+  const level = mx * TRIM_SILENCE_LEVEL;
+  let first = -1, last = -1;
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] >= level) { if (first < 0) first = i; last = i; }
+  }
+  if (first < 0) return null;
+  const n = src.length;
+  const leading = first;
+  const trailing = n - 1 - last;
+  const startIdx = leading >= TRIM_MIN_SILENCE ? Math.max(0, first - TRIM_PAD) : 0;
+  const endIdx = trailing >= TRIM_MIN_SILENCE ? Math.min(n, last + 1 + TRIM_PAD) : n;
+  if (startIdx === 0 && endIdx === n) return null;
+  const removed = (startIdx + (n - endIdx)) / n;
+  if (removed > TRIM_MAX_REMOVE_RATIO) return null;   // 只剩很短一段：宁可不动
+  const start = Math.round(startIdx / n * 1000) / 1000;
+  const end = Math.round(endIdx / n * 1000) / 1000;
+  if (!(start >= 0 && end <= 1 && end - start > 0.001)) return null;
+  return { start, end };
+}
+// 校验记录里存的裁剪比例；非法 / 等于整段时返回 null（当作不裁）
+function normalizeTrimRange(start, end) {
+  const bad = v => v === null || v === undefined || v === '' || typeof v === 'boolean';
+  if (bad(start) || bad(end)) return null;
+  const s = Number(start), e = Number(end);
+  if (!Number.isFinite(s) || !Number.isFinite(e)) return null;
+  if (s < 0 || e > 1 || s >= e) return null;
+  if (s <= 0.0005 && e >= 0.9995) return null;
+  return { start: Math.round(s * 1000) / 1000, end: Math.round(e * 1000) / 1000 };
+}
+// 取出被裁剪区间对应的那段峰值并重新归一化（回放波形的进度条与柱形都只看保留段）
+function trimmedWavePeaks(peaks, trim, maxBuckets) {
+  const src = (Array.isArray(peaks) || ArrayBuffer.isView(peaks)) ? Array.from(peaks) : [];
+  if (!src.length) return [];
+  const t = trim ? normalizeTrimRange(trim.start, trim.end) : null;
+  const n = src.length;
+  const a = t ? Math.max(0, Math.min(n - 1, Math.floor(t.start * n))) : 0;
+  const b = t ? Math.max(a + 1, Math.min(n, Math.ceil(t.end * n))) : n;
+  return normalizeWavePeaks(src.slice(a, b), maxBuckets);
 }
 
 // ==========================================================================
@@ -804,6 +860,8 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeSearch, categoryMatches, lessonMatches, searchLibrary, filterLessons,
     sentencePracticeCounts, recordingGroups,
     WAVE_MAX_BUCKETS, normalizeWavePeaks, appendWavePeak, wavePeaksFromSamples,
+    TRIM_SILENCE_LEVEL, TRIM_MIN_SILENCE, TRIM_PAD, TRIM_MAX_REMOVE_RATIO,
+    detectSilenceTrim, normalizeTrimRange, trimmedWavePeaks,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
     sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,
     abRangeValid, abLoopStep,

@@ -37,6 +37,7 @@ async function init() {
   updateABUI();
   updateAltUI();
   updateAutoUI();
+  syncTrimSilenceUI();
   const vEl = document.getElementById('app-version');
   if (vEl) vEl.textContent = `影子100 v${APP_VERSION}`;
   const sv = document.getElementById('settings-version');
@@ -569,9 +570,11 @@ async function startAltRecordPhase() {
   }
   altRecId = rec.id;
   altRecAttempt = rec.attempt;
+  const trim = recordTrimRange(rec);
   setAudioBlobSrc(rec.blob);
+  startMainTrimWatch(trim);   // 交替播放录音：跳过首尾静音
   applySpeed();
-  try { audio.currentTime = 0; } catch (e) {}
+  if (!trim) { try { audio.currentTime = 0; } catch (e) {} }
   updateAltUI();
   if (typeof renderTextPanel === 'function') renderTextPanel();
   Promise.resolve(audio.play()).catch(() => {});
@@ -657,6 +660,7 @@ let autoRecordStart = 0;
 let autoRange = null;         // 当前句 { start, end }
 let autoLastSentenceMs = 0;   // 当前句时长（毫秒），决定录音窗口
 let autoPendingBlob = null;   // 刚录好、等待回放的录音
+let autoPendingTrim = null;   // 刚录好那一段的去静音区间（回放时跳首尾静音）
 let autoPendingPeaks = null;  // 刚录好那一段的波形峰值（回放时画波形用）
 let autoPlayUrl = null;       // 回放录音用的 blob URL
 let autoSaved = 0;            // 本次已保存的录音条数
@@ -775,6 +779,7 @@ async function startAutoShadow() {
     autoTotal = autoEntries.length;
     autoSaved = 0;
     autoPendingBlob = null;
+    autoPendingTrim = null;
     autoPendingPeaks = null;
     autoSourceIsRecord = false;
     autoLastMsg = '';
@@ -894,8 +899,9 @@ function autoRunRecord(session) {
     const duration = Math.max(0, (Date.now() - startTime) / 1000);
     if (blob && blob.size > 0) {
       const saved = await saveAutoRecord(lessonId, blob, duration, mySession, sentenceIndex, peaks);
-      if (saved) {
-        autoPendingBlob = saved;
+      if (saved && saved.blob) {
+        autoPendingBlob = saved.blob;
+        autoPendingTrim = saved.trim || null;
         autoPendingPeaks = (peaks && peaks.length) ? peaks : null;
       }
     }
@@ -939,11 +945,14 @@ async function saveAutoRecord(lessonId, blob, duration, session, sentenceIndex, 
     const attempt = records.reduce((m, r) => Math.max(m, r.attempt || 0), 0) + 1;
     const record = { lessonId, attempt, blob, duration, time: Date.now() };
     if (Number.isInteger(sentenceIndex) && sentenceIndex >= 0) record.sentenceIndex = sentenceIndex;   // 按句练习次数靠它统计
-    if (Array.isArray(peaks) && peaks.length) record.peaks = normalizeWavePeaks(peaks, WAVE_MAX_BUCKETS);
+    if (Array.isArray(peaks) && peaks.length) {
+      record.peaks = normalizeWavePeaks(peaks, WAVE_MAX_BUCKETS);
+      applyTrimToRecord(record, detectRecordTrim(record.peaks));   // 自动跟读的逐句录音也去首尾静音
+    }
     await addRecord(record);
     if (session === autoSession) autoSaved++;
     if (currentLesson && currentLesson.id === lessonId && typeof renderPractice === 'function') await renderPractice();
-    return blob;
+    return { blob, trim: recordTrimRange(record) };
   } catch (e) {
     return null;
   }
@@ -955,6 +964,8 @@ function autoRunPlayback(session) {
   if (!audio) return;
   const blob = autoPendingBlob;
   autoPendingBlob = null;
+  const pendingTrim = autoPendingTrim;
+  autoPendingTrim = null;
   const peaks = autoPendingPeaks ? normalizeWavePeaks(autoPendingPeaks, WAVE_MAX_BUCKETS) : [];
   autoPendingPeaks = null;
   if (!blob) { hideRecordWave(); advanceAuto(session); return; }
@@ -962,23 +973,32 @@ function autoRunPlayback(session) {
   if (autoPlayUrl) { try { URL.revokeObjectURL(autoPlayUrl); } catch (e) {} autoPlayUrl = null; }
   autoPlayUrl = URL.createObjectURL(blob);
   audio.src = autoPlayUrl;
+  startMainTrimWatch(pendingTrim);   // 回放刚录的句子同样跳过首尾静音
   applySpeed();
-  try { audio.currentTime = 0; } catch (e) {}
+  if (!normalizeTrimRange(pendingTrim && pendingTrim.start, pendingTrim && pendingTrim.end)) {
+    try { audio.currentTime = 0; } catch (e) {}
+  }
   Promise.resolve(audio.play()).catch(() => {});
-  // 回放刚录的这一句时，在录音框里画它的波形并随进度点亮
+  // 回放刚录的这一句时，在录音框里画它的波形（只画去静音后保留的那段）并随进度点亮
+  const shownPeaks = trimmedWavePeaks(peaks, pendingTrim, WAVE_ROW_BUCKETS);
   const waveCanvas = document.getElementById('record-wave');
-  if (waveCanvas && peaks.length) {
+  const trimStartFrac = pendingTrim ? pendingTrim.start : 0;
+  const trimEndFrac = pendingTrim ? pendingTrim.end : 1;
+  if (waveCanvas && shownPeaks.length) {
     waveCanvas.classList.remove('hidden');
-    drawWaveBars(waveCanvas, peaks, 0);
+    drawWaveBars(waveCanvas, shownPeaks, 0);
   } else {
     hideRecordWave();
   }
   autoTimer = setInterval(() => {
     if (session !== autoSession || !autoShadowOn || autoPhase !== 'playback') { clearAutoTimer(); return; }
-    if (waveCanvas && peaks.length) {
+    if (waveCanvas && shownPeaks.length) {
       const d = Number(audio.duration);
       const c = Number(audio.currentTime) || 0;
-      drawWaveBars(waveCanvas, peaks, (Number.isFinite(d) && d > 0) ? Math.min(1, c / d) : 0);
+      const prog = (Number.isFinite(d) && d > 0 && trimEndFrac > trimStartFrac)
+        ? Math.max(0, Math.min(1, (c / d - trimStartFrac) / (trimEndFrac - trimStartFrac)))
+        : 0;
+      drawWaveBars(waveCanvas, shownPeaks, prog);
     }
     if (audio.ended || (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.03)) {
       clearAutoTimer();
@@ -1016,6 +1036,7 @@ function stopAutoShadow(message) {
   autoEntries = null;
   autoRange = null;
   autoPendingBlob = null;
+  autoPendingTrim = null;
   autoPendingPeaks = null;
   // 正在录音：停止；onstop 回调仍会把已录到的片段保存下来
   if (autoRecorder) {
@@ -1074,7 +1095,46 @@ function setAudioBlobSrc(blob) {
   audio.src = audioObjUrl;
 }
 
+// 主播放器去静音区间：跟读自己的录音 / 交替播放录音 / 自动跟读回放刚录的句子时生效。
+// 按比例跳到保留段起点，播到保留段终点暂停并按“播完”处理（派发 ended 事件）。
+let mainTrim = null;
+let mainTrimTimer = null;
+
+function stopMainTrimWatch() {
+  if (mainTrimTimer) { clearInterval(mainTrimTimer); mainTrimTimer = null; }
+  mainTrim = null;
+}
+
+function startMainTrimWatch(trim) {
+  stopMainTrimWatch();
+  const t = normalizeTrimRange(trim && trim.start, trim && trim.end);
+  if (!t) return;
+  const audio = document.getElementById('audio');
+  if (!audio) return;
+  mainTrim = t;
+  const seekStart = () => {
+    if (mainTrim !== t) return;
+    const d = Number(audio.duration);
+    if (Number.isFinite(d) && d > 0) {
+      try { audio.currentTime = d * t.start; } catch (e) {}
+    }
+  };
+  if (audio.readyState >= 1) seekStart();
+  else audio.addEventListener('loadedmetadata', seekStart, { once: true });
+  mainTrimTimer = setInterval(() => {
+    if (mainTrim !== t) return;
+    const d = Number(audio.duration);
+    if (!Number.isFinite(d) || d <= 0) return;
+    if ((audio.currentTime || 0) >= d * t.end - 0.02) {
+      stopMainTrimWatch();
+      try { audio.pause(); } catch (e) {}
+      try { audio.dispatchEvent(new Event('ended')); } catch (e) {}
+    }
+  }, 40);
+}
+
 function loadOriginalAudio() {
+  stopMainTrimWatch();   // 原声不裁剪
   const audio = document.getElementById('audio');
   if (!currentLesson) return;
   // 音频：优先 blob（导入时拷贝），其次 uri（文件夹导入，引用外部文件）
@@ -1110,6 +1170,7 @@ async function applyShadowSource() {
       shadowRecId = rec.id;
       shadowRecAttempt = rec.attempt;
       setAudioBlobSrc(rec.blob);
+      startMainTrimWatch(recordTrimRange(rec));   // 跟读自己的录音：跳过首尾静音
     }
   }
   applySpeed();   // 换 src 后重新套用播放速度
@@ -1776,9 +1837,10 @@ async function renderPractice() {
     const hasBlob = rec.blob instanceof Blob;
     const dur = Number(rec.duration);
     const durTxt = Number.isFinite(dur) && dur > 0 ? ` · ${formatTime(Math.round(dur))}` : '';
+    const trimmed = hasBlob && !!recordTrimRange(rec);
     div.innerHTML = `
       <div class="info">
-        <div>${titleHtml}</div>
+        <div>${titleHtml}${trimmed ? ' <span class="rec-trim-tag" title="回放时自动跳过首尾静音">已去静音</span>' : ''}</div>
         <div class="time">${new Date(rec.time).toLocaleString()}${durTxt}</div>
       </div>
       <div class="btns">
@@ -1854,6 +1916,42 @@ async function renderPractice() {
 function toggleRecordsView() {
   showAllRecords = !showAllRecords;
   renderPractice();
+}
+
+// ========== 自动去除首尾静音（设置开关 + 记录读写） ==========
+// 默认开启：新录音保存时按峰值找开口/收尾，把首尾空白比例存进记录（trimStart/trimEnd，0..1）。
+// 录音文件本身不改动；回放 / 交替 / 跟读时按比例跳过首尾，旧录音没有这两个字段，照旧整段播放。
+const TRIM_SILENCE_KEY = 'shadow_trim_silence';
+function isTrimSilenceOn() {
+  try { return localStorage.getItem(TRIM_SILENCE_KEY) !== '0'; } catch (e) { return true; }
+}
+function syncTrimSilenceUI() {
+  const row = document.getElementById('trim-toggle-row');
+  const val = document.getElementById('trim-toggle-val');
+  const on = isTrimSilenceOn();
+  if (row) row.setAttribute('aria-checked', String(on));
+  if (val) {
+    val.textContent = on ? '已开启' : '已关闭';
+    val.classList.toggle('on', on);
+  }
+}
+function toggleTrimSilence() {
+  const next = !isTrimSilenceOn();
+  try { localStorage.setItem(TRIM_SILENCE_KEY, next ? '1' : '0'); } catch (e) {}
+  syncTrimSilenceUI();
+}
+// 记录里存的裁剪区间（比例 0..1）；旧记录 / 未裁 / 非法返回 null
+function recordTrimRange(rec) {
+  if (!rec) return null;
+  return normalizeTrimRange(rec.trimStart, rec.trimEnd);
+}
+// 新录音保存时计算裁剪区间：开关关闭 / 峰值不足 / 不值得裁都返回 null
+function detectRecordTrim(peaks) {
+  if (!isTrimSilenceOn()) return null;
+  return detectSilenceTrim(peaks);
+}
+function applyTrimToRecord(record, trim) {
+  if (record && trim) { record.trimStart = trim.start; record.trimEnd = trim.end; }
 }
 
 // ========== 录音 / 回放波形 ==========
@@ -2025,7 +2123,12 @@ function drawPlayWaveProgress() {
   if (!playWaveCanvas.isConnected) { clearPlayWave(); return; }
   const dur = Number(playAudio.duration);
   const cur = Number(playAudio.currentTime) || 0;
-  const prog = (Number.isFinite(dur) && dur > 0) ? Math.max(0, Math.min(1, cur / dur)) : 0;
+  let prog = 0;
+  if (Number.isFinite(dur) && dur > 0) {
+    const s = playTrim ? dur * playTrim.start : 0;
+    const e = playTrim ? dur * playTrim.end : dur;
+    prog = e > s ? Math.max(0, Math.min(1, (cur - s) / (e - s))) : 0;
+  }
   drawWaveBars(playWaveCanvas, playWavePeaks, prog);
 }
 
@@ -2069,15 +2172,22 @@ async function computeOldRecordPeaks(blob) {
 }
 
 function showRecordPeaksWave(rec) {
-  const saved = normalizeWavePeaks(rec.peaks, WAVE_ROW_BUCKETS);
+  const trim = recordTrimRange(rec);
+  const saved = rec.peaks && rec.peaks.length ? trimmedWavePeaks(rec.peaks, trim, WAVE_ROW_BUCKETS) : [];
   if (saved.length) { attachPlayWave(rec.id, saved); return; }
   const cached = recordPeaksCache.get(rec.id);
-  if (cached && cached.length) { attachPlayWave(rec.id, cached); return; }
+  if (cached && cached.length) {
+    const sub = trimmedWavePeaks(cached, trim, WAVE_ROW_BUCKETS);
+    if (sub.length) { attachPlayWave(rec.id, sub); return; }
+  }
   if (!(rec.blob instanceof Blob)) return;
   computeOldRecordPeaks(rec.blob).then(peaks => {
     if (!peaks || !peaks.length) return;
     cacheRecordPeaks(rec.id, peaks);
-    if (playingId === rec.id) attachPlayWave(rec.id, peaks);
+    if (playingId === rec.id) {
+      const sub = trimmedWavePeaks(peaks, trim, WAVE_ROW_BUCKETS);
+      if (sub.length) attachPlayWave(rec.id, sub);
+    }
   }).catch(() => {});
 }
 
@@ -2145,6 +2255,7 @@ async function toggleRecord() {
         time: Date.now()
       };
       if (peaks && peaks.length) record.peaks = peaks;   // 保存波形峰值（固定长度，不随录音时长增长）
+      applyTrimToRecord(record, detectRecordTrim(peaks));   // 去首尾静音：只存裁剪比例，不改录音文件
 
       await addRecord(record);
       stream.getTracks().forEach(t => t.stop());
@@ -2172,9 +2283,13 @@ async function toggleRecord() {
     const nat = getNativeUtils();
     if (nat) { try { Promise.resolve(nat.keepAwake()).catch(() => {}); } catch (e) {} }
 
-    // 播放原声
+    // 播放原声（跟读自己的录音时从去静音后的起点开始）
     const audio = document.getElementById('audio');
-    audio.currentTime = 0;
+    {
+      const startFrac = (shadowMode !== 'original' && mainTrim) ? mainTrim.start : 0;
+      const dNow = Number(audio.duration);
+      audio.currentTime = (startFrac > 0 && Number.isFinite(dNow) && dNow > 0) ? dNow * startFrac : 0;
+    }
     applySpeed();
     // 播放结束2秒后自动停止录音（随时可手动按停止）
     audio.onended = () => {
@@ -2285,6 +2400,7 @@ async function nativeSaveBlob(blob, filename, mimeType) {
 let playAudio = null;      // 当前播放的 Audio 对象
 let playUrl = null;        // 当前播放使用的 blob URL，停止时释放
 let playingId = null;      // 正在播放的记录 id
+let playTrim = null;       // 正在播放录音的去静音区间（比例 0..1）
 
 function resetPlayUI() {
   // 所有按钮复位 ▶，所有行去掉高亮
@@ -2303,6 +2419,7 @@ function stopPlayback() {
     try { URL.revokeObjectURL(playUrl); } catch (e) {}
     playUrl = null;
   }
+  playTrim = null;
   clearPlayWave();
   resetPlayUI();
 }
@@ -2326,14 +2443,29 @@ async function togglePlayRecord(id) {
   playUrl = URL.createObjectURL(rec.blob);
   playAudio = new Audio(playUrl);
   playingId = id;
+  playTrim = recordTrimRange(rec);
 
   // 高亮当前行 + 按钮变 ⏸
   const row = document.getElementById(`rec-${id}`);
   const btn = document.getElementById(`play-btn-${id}`);
   if (row) row.classList.add('playing');
   if (btn) { btn.textContent = '⏸'; btn.classList.add('playing'); }
-  showRecordPeaksWave(rec);   // 有保存的峰值直接画；旧录音按需补算
+  showRecordPeaksWave(rec);   // 有保存的峰值直接画；旧录音按需补算（只画去静音后保留段）
 
+  // 去首尾静音：跳到保留段起点，播到保留段终点即停
+  playAudio.onloadedmetadata = () => {
+    if (!playAudio || !playTrim) return;
+    const d = Number(playAudio.duration);
+    if (Number.isFinite(d) && d > 0) {
+      try { playAudio.currentTime = d * playTrim.start; } catch (e) {}
+    }
+  };
+  playAudio.ontimeupdate = () => {
+    if (!playAudio || !playTrim) return;
+    const d = Number(playAudio.duration);
+    if (!Number.isFinite(d) || d <= 0) return;
+    if ((playAudio.currentTime || 0) >= d * playTrim.end - 0.02) stopPlayback();
+  };
   playAudio.onended = stopPlayback;
   playAudio.onerror = stopPlayback;
   Promise.resolve(playAudio.play()).catch(() => {});   // 快速点暂停时 play() 会被打断，忽略这个拒绝

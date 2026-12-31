@@ -39,6 +39,7 @@ function openSettings() {
   showView('settings');
   updateThemeUI();
   if (typeof syncGoalForm === 'function') syncGoalForm();   // 回填已保存的每日目标（app.js）
+  if (typeof syncTrimSilenceUI === 'function') syncTrimSilenceUI();   // 回填去静音开关（app.js）
 }
 
 applyTheme(getTheme());

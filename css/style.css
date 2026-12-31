@@ -852,6 +852,19 @@ select:focus-visible,
   vertical-align: 1px;
 }
 .record-item .btns { display: flex; gap: 6px; flex-shrink: 0; }
+.rec-trim-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: 1px;
+}
 .record-item .btns button {
   width: 32px; height: 32px;
   background: var(--surface-3);
@@ -1272,6 +1285,7 @@ select:focus-visible,
 .settings-row:active { background: var(--surface-2); }
 .settings-row .chev { color: var(--text-faint); font-size: 20px; }
 .settings-row .val { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.settings-row .val.on { color: var(--green); font-weight: 600; }
 
 /* ---------- 每日学习目标：设置页表单 ---------- */
 .goal-form {

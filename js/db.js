@@ -148,9 +148,10 @@ async function deleteCategory(id) {
 }
 
 // ========== 录音 ==========
-// record: { lessonId, attempt, blob?, duration, time, sentenceIndex?, peaks? }
+// record: { lessonId, attempt, blob?, duration, time, sentenceIndex?, peaks?, trimStart?, trimEnd? }
 //   sentenceIndex：自动跟读逐句录音时写入，表示属于第几句（从 0 开始）；整课录音 / 旧记录没有这个字段
 //   peaks：录音波形峰值数组（0..1，最多 WAVE_MAX_BUCKETS 个点）；旧记录没有这个字段，播放时会尝试补算
+//   trimStart / trimEnd：去首尾静音后的保留区间（占整段录音的比例 0..1）；旧记录 / 未裁没有，按整段播放
 async function addRecord(record) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
