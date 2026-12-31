@@ -10,6 +10,7 @@
 //   · 文本导入计划：detectTextType / matchLessonForFile / planTextImport ...
 //   · ZIP 导入计划：classifyZipPaths / planZipImport
 //   · 练习统计：dayKey / computeStats
+//   · 每日目标：normalizeDailyGoal / dailyGoalProgress
 // 浏览器里以普通脚本加载（全局函数），Node 里可通过 require 直接测试。
 // 需在 texts.js / zipimport.js / app.js 之前加载。
 // ==========================================================================
@@ -561,6 +562,53 @@ function computeStats(records, now) {
   return { dayMap, days, totalDays, streak, best, totalSeconds, todayKey, today };
 }
 
+// ==========================================================================
+// 每日学习目标（句数 / 时长）：只看本地自然日（dayKey）当天的练习记录
+//   · 句数 = 当天保存的练习录音条数（与统计页「今天已录 N 次」同一口径）
+//   · 时长 = 当天录音时长之和（秒 → 分钟）
+//   · 跨天自动重置：只累计 dayKey(now) 当天的记录，日期一变自然从 0 重新算
+// ==========================================================================
+// 清洗目标设置：负数 / 空 / 非数字当 0（不设该项），并限制上限防止误填
+function normalizeDailyGoal(goal) {
+  const g = (goal && typeof goal === 'object') ? goal : {};
+  const clean = (v, max) => {
+    const n = Math.floor(Number(v));
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(n, max);
+  };
+  return { sentences: clean(g.sentences, 1000), minutes: clean(g.minutes, 1440) };
+}
+
+function dailyGoalProgress(records, goal, now) {
+  const g = normalizeDailyGoal(goal);
+  const list = Array.isArray(records) ? records : [];
+  const t = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const todayKey = dayKey(t);
+  let sentences = 0, seconds = 0;
+  list.forEach(r => {
+    if (!r || !Number.isFinite(Number(r.time)) || dayKey(Number(r.time)) !== todayKey) return;
+    sentences++;
+    const d = Number(r.duration);
+    if (Number.isFinite(d) && d > 0) seconds += d;
+  });
+  const minutes = seconds / 60;
+  const hasSentences = g.sentences > 0;
+  const hasMinutes = g.minutes > 0;
+  const hasGoal = hasSentences || hasMinutes;
+  const sentencesDone = hasSentences && sentences >= g.sentences;
+  const minutesDone = hasMinutes && minutes >= g.minutes;
+  const done = hasGoal && (!hasSentences || sentencesDone) && (!hasMinutes || minutesDone);
+  const ratios = [];
+  if (hasSentences) ratios.push(Math.min(1, sentences / g.sentences));
+  if (hasMinutes) ratios.push(Math.min(1, minutes / g.minutes));
+  const percent = hasGoal ? Math.round(ratios.reduce((a, b) => a + b, 0) / ratios.length * 100) : 0;
+  return {
+    goal: g, hasGoal, sentences, seconds, minutes,
+    minutesShown: Math.floor(minutes),
+    hasSentences, hasMinutes, sentencesDone, minutesDone, done, percent
+  };
+}
+
 // Node 测试入口（浏览器里 module 不存在，整段跳过）
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -576,6 +624,7 @@ if (typeof module !== 'undefined' && module.exports) {
     stripTypeWords, normKey, buildLessonLookup, matchLessonForFile, planTextImport,
     ZIP_AUDIO_EXT, ZIP_TEXT_EXT, ZIP_MIME,
     hasPlayableAudio, zipExt, zipBase, zipDir, classifyZipPaths, planZipImport,
-    validateBackup, dayKey, computeStats
+    validateBackup, dayKey, computeStats,
+    normalizeDailyGoal, dailyGoalProgress
   };
 }

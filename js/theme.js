@@ -38,6 +38,7 @@ function setTheme(t) {
 function openSettings() {
   showView('settings');
   updateThemeUI();
+  if (typeof syncGoalForm === 'function') syncGoalForm();   // 回填已保存的每日目标（app.js）
 }
 
 applyTheme(getTheme());

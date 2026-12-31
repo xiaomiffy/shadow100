@@ -1275,6 +1275,74 @@ function toggleManage() {
   renderCategory();
 }
 
+// ========== 每日学习目标（句数 / 时长） ==========
+// 设置存 localStorage（和主题、速度一样属于本机偏好，不进备份）；进度只算当天记录，跨天自动归零。
+const DAILY_GOAL_KEY = 'shadow_daily_goal';
+function getDailyGoal() {
+  try { return normalizeDailyGoal(JSON.parse(localStorage.getItem(DAILY_GOAL_KEY) || '{}')); }
+  catch (e) { return normalizeDailyGoal(null); }
+}
+function saveDailyGoal(goal) {
+  const g = normalizeDailyGoal(goal);
+  try { localStorage.setItem(DAILY_GOAL_KEY, JSON.stringify(g)); } catch (e) {}
+  return g;
+}
+
+// 首页目标卡片：未设置 → 提示去设置；已设置 → 进度条 + 每项进度，达标变绿
+function renderGoalCard(records) {
+  const box = document.getElementById('goal-card');
+  if (!box) return;
+  const p = dailyGoalProgress(records, getDailyGoal(), Date.now());
+  box.classList.toggle('done', p.done);
+  box.classList.toggle('unset', !p.hasGoal);
+  if (!p.hasGoal) {
+    box.innerHTML =
+      '<div class="goal-head"><span class="goal-title">🎯 每日目标</span><span class="goal-edit">设置 ›</span></div>'
+      + '<div class="goal-unset-text">还没有设置每日目标，点这里定下今天要练几句、几分钟</div>';
+    return;
+  }
+  const items = [];
+  if (p.hasSentences) {
+    items.push(`<span class="goal-item${p.sentencesDone ? ' hit' : ''}">今日跟读 <b>${p.sentences}</b> / ${p.goal.sentences} 句${p.sentencesDone ? ' ✓' : ''}</span>`);
+  }
+  if (p.hasMinutes) {
+    items.push(`<span class="goal-item${p.minutesDone ? ' hit' : ''}">今日时长 <b>${p.minutesShown}</b> / ${p.goal.minutes} 分钟${p.minutesDone ? ' ✓' : ''}</span>`);
+  }
+  box.innerHTML =
+    `<div class="goal-head"><span class="goal-title">🎯 每日目标</span>`
+    + `<span class="goal-edit">${p.done ? '🎉 今日已完成' : '调整 ›'}</span></div>`
+    + `<div class="goal-bar"><div class="goal-fill" style="width:${p.percent}%"></div></div>`
+    + `<div class="goal-items">${items.join('')}</div>`;
+}
+
+// 打开设置页时把已保存的目标回填到输入框
+function syncGoalForm() {
+  const g = getDailyGoal();
+  const s = document.getElementById('goal-sentences');
+  const m = document.getElementById('goal-minutes');
+  if (s) s.value = g.sentences > 0 ? String(g.sentences) : '';
+  if (m) m.value = g.minutes > 0 ? String(g.minutes) : '';
+  const msg = document.getElementById('goal-save-msg');
+  if (msg) msg.textContent = '';
+}
+
+// 保存设置页的目标；留空 / 0 表示不设该项；两项都空 = 关闭每日目标
+function saveDailyGoalFromForm() {
+  const s = document.getElementById('goal-sentences');
+  const m = document.getElementById('goal-minutes');
+  const g = saveDailyGoal({ sentences: s ? s.value : 0, minutes: m ? m.value : 0 });
+  if (s) s.value = g.sentences > 0 ? String(g.sentences) : '';
+  if (m) m.value = g.minutes > 0 ? String(g.minutes) : '';
+  const msg = document.getElementById('goal-save-msg');
+  if (msg) {
+    const parts = [];
+    if (g.sentences) parts.push(`每天 ${g.sentences} 句`);
+    if (g.minutes) parts.push(`每天 ${g.minutes} 分钟`);
+    msg.textContent = parts.length ? `已保存：${parts.join(' · ')}` : '已清空：没有每日目标';
+  }
+  renderHome();   // 首页目标卡片同步刷新（异步，不阻塞）
+}
+
 // ========== 首页（分类列表 + 搜索） ==========
 // 搜索：文件夹按名称匹配；课程跨文件夹按标题/课号匹配（结果带所属文件夹，点开直接练）。
 async function renderHome() {
@@ -1283,6 +1351,7 @@ async function renderHome() {
   document.getElementById('stat-cats').textContent = categories.length;
   document.getElementById('stat-lessons').textContent = lessons.length;
   document.getElementById('stat-records').textContent = records.length;
+  renderGoalCard(records);
 
   const input = document.getElementById('home-search');
   const clearBtn = document.getElementById('home-search-clear');

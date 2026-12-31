@@ -24,6 +24,7 @@
           <span><b id="stat-lessons">0</b>课程</span>
           <span><b id="stat-records">0</b>练习</span>
         </div>
+        <div id="goal-card" class="goal-card" role="button" tabindex="0" onclick="openSettings()"></div>
         <div class="search-box">
           <span class="search-ico">🔍</span>
           <input id="home-search" type="text" placeholder="搜索课程标题或文件夹" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="搜索课程标题或文件夹">
@@ -347,6 +348,27 @@
             <span class="ipa-sample">/ˈθɪətə/</span><span class="theme-name">朗文风格</span>
           </button>
         </div>
+        <div class="section-label" style="margin-top:24px">每日学习目标</div>
+        <div class="goal-form">
+          <div class="goal-form-row">
+            <label class="goal-field" for="goal-sentences">每日句数</label>
+            <div class="goal-input-wrap">
+              <input id="goal-sentences" type="number" min="0" max="1000" step="1" inputmode="numeric" placeholder="不设" aria-label="每日句数">
+              <span class="unit">句</span>
+            </div>
+          </div>
+          <div class="goal-form-row">
+            <label class="goal-field" for="goal-minutes">每日时长</label>
+            <div class="goal-input-wrap">
+              <input id="goal-minutes" type="number" min="0" max="1440" step="1" inputmode="numeric" placeholder="不设" aria-label="每日时长（分钟）">
+              <span class="unit">分钟</span>
+            </div>
+          </div>
+          <div class="goal-hint">句数按当天保存的练习录音条数算（和统计页「今天已录」一致）；填 0 或留空表示不设该项。首页显示今日进度，每天零点自动重新计算。</div>
+          <button class="btn-big goal-save-btn" type="button" onclick="saveDailyGoalFromForm()">保存目标</button>
+          <div id="goal-save-msg" class="goal-save-msg"></div>
+        </div>
+
         <div class="section-label" style="margin-top:24px">关于</div>
         <div class="settings-list">
           <div class="settings-row" onclick="openPrivacy()"><span>《隐私政策》</span><span class="chev">›</span></div>

@@ -221,6 +221,34 @@ select:focus-visible,
 .stats span { font-size: 12.5px; color: var(--text-dim); display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .stats b { color: var(--text); font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
+/* ---------- 每日学习目标：首页卡片 ---------- */
+.goal-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-m); padding: 12px 14px;
+  margin-bottom: var(--sp-3); cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.goal-card:active { background: var(--surface-2); }
+.goal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.goal-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+.goal-edit { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
+.goal-unset-text { font-size: 12.5px; line-height: 1.6; color: var(--text-dim); }
+.goal-card.unset .goal-head { margin-bottom: 4px; }
+.goal-bar {
+  height: 8px; border-radius: 999px; background: var(--surface-3);
+  overflow: hidden; margin-bottom: 8px;
+}
+.goal-fill {
+  height: 100%; width: 0; border-radius: 999px;
+  background: var(--accent); transition: width .25s;
+}
+.goal-items { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--text-dim); }
+.goal-item b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
+.goal-item.hit, .goal-item.hit b { color: var(--green); }
+.goal-card.done { border-color: var(--green); background: linear-gradient(180deg, rgba(62,207,142,.10), var(--surface) 70%); }
+.goal-card.done .goal-fill { background: var(--green); }
+.goal-card.done .goal-edit { color: var(--green); font-weight: 700; }
+
 .section-label {
   font-size: 12.5px;
   color: var(--text-faint);
@@ -1145,6 +1173,30 @@ select:focus-visible,
 .settings-row:active { background: var(--surface-2); }
 .settings-row .chev { color: var(--text-faint); font-size: 20px; }
 .settings-row .val { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+
+/* ---------- 每日学习目标：设置页表单 ---------- */
+.goal-form {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-m); padding: 14px 14px 12px;
+}
+.goal-form-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; margin-bottom: 10px;
+}
+.goal-field { font-size: 14px; color: var(--text); }
+.goal-input-wrap { display: flex; align-items: center; gap: 6px; }
+.goal-input-wrap input {
+  width: 92px; height: 38px; padding: 0 10px; text-align: right;
+  background: var(--surface-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius-s);
+  font-size: 15px; font-variant-numeric: tabular-nums; outline: none;
+  -webkit-appearance: none; appearance: none;
+}
+.goal-input-wrap input:focus { border-color: var(--link); }
+.goal-input-wrap .unit { font-size: 12.5px; color: var(--text-dim); min-width: 30px; }
+.goal-hint { font-size: 12px; line-height: 1.7; color: var(--text-faint); margin: 2px 0 10px; }
+.goal-save-btn { margin-top: 0; }
+.goal-save-msg { min-height: 18px; margin-top: 8px; text-align: center; font-size: 12.5px; color: var(--green); }
 
 /* ==========================================================================
    录音中：歌词 / 生词面板继续显示（3.31）
