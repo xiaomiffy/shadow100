@@ -78,14 +78,24 @@ function setSpeed(rate) {
   applySpeed();
 }
 
-// ========== 单句循环：把当前这一句反复播放 ==========
+// ========== 单句循环：把当前这一句反复播放（可设每句重复次数） ==========
 // 打开后只循环当前句（歌词高亮的那一句）：播到句尾自动跳回句首。
-// 点歌词里的另一句 → 循环换到那一句；拖进度条到别处 → 自动跟随到所在句。
+// 次数：3 / 5 / 10 / 无限（∞）。设了次数后，本句播满次数就自动进入下一句；
+//       最后一句也播满 → 停止并关闭循环。
+// 点歌词里的另一句 → 循环换到那一句并重新计数；拖进度条到别处 → 跟随到所在句并重新计数。
 // 只对「原声 + 带时间标签的歌词」生效；录音中暂停（录音要整段播完自动停）。
 const LOOP_KEY = 'shadow_sentence_loop';
+const LOOP_PLAYS_KEY = 'shadow_sentence_loop_plays';
+const LOOP_PLAYS_PRESETS = [3, 5, 10];
 let sentenceLoopOn = false;
 try { sentenceLoopOn = localStorage.getItem(LOOP_KEY) === '1'; } catch (e) {}
+let loopPlays = Infinity;  // 每句循环次数：3/5/10 或 Infinity（不限）
+try {
+  const saved = parseFloat(localStorage.getItem(LOOP_PLAYS_KEY));
+  if (LOOP_PLAYS_PRESETS.includes(saved)) loopPlays = saved;
+} catch (e) {}
 let loopIndex = -1;        // 正在循环的歌词句序号
+let loopDone = 0;          // 当前句已经完整播完的次数（用于次数上限与界面显示）
 let loopPrevTime = 0;      // 上一次检查时的播放时间（判断是连续播放越过句尾，还是拖动）
 let loopTimer = null;      // 播放中的边界检查（40ms 一次，比 timeupdate 更贴句尾）
 
@@ -108,22 +118,43 @@ function stopLoopWatch() {
 function updateLoopUI() {
   const btn = document.getElementById('btn-loop');
   if (!btn) return;
+  const recording = !!isRecording;
   btn.classList.toggle('active', sentenceLoopOn);
   btn.setAttribute('aria-pressed', String(sentenceLoopOn));
-  btn.disabled = !!isRecording;
+  btn.disabled = recording;
   const entries = loopEntries();
+  const finite = Number.isFinite(loopPlays) && loopPlays > 0;
   if (sentenceLoopOn && entries && loopIndex >= 0 && loopIndex < entries.length) {
-    btn.textContent = `🔂 循环第 ${loopIndex + 1} 句`;
+    btn.textContent = finite
+      ? `🔂 第${loopIndex + 1}句 ${Math.min(loopDone + 1, loopPlays)}/${loopPlays}`
+      : `🔂 循环第 ${loopIndex + 1} 句`;
   } else if (sentenceLoopOn && shadowMode !== 'original') {
     btn.textContent = '🔂 单句循环（跟读时暂停）';
   } else {
     btn.textContent = '🔂 单句循环';
   }
+  document.querySelectorAll('#loop-count-bar button').forEach(b => {
+    const v = b.dataset.plays;
+    const on = v === 'inf' ? !finite : (finite && Number(v) === loopPlays);
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+    b.disabled = recording;
+  });
+}
+
+// 选每句循环次数（'3' / '5' / '10' / 'inf'）；当前句重新计数
+function setLoopPlays(v) {
+  const n = (v === 'inf' || v === Infinity || v === 0) ? Infinity : parseInt(v, 10);
+  loopPlays = (Number.isFinite(n) && n > 0) ? n : Infinity;
+  try { localStorage.setItem(LOOP_PLAYS_KEY, loopPlays === Infinity ? 'inf' : String(loopPlays)); } catch (e) {}
+  loopDone = 0;
+  updateLoopUI();
 }
 
 // 把循环目标定到当前播放位置所在句
 function syncLoopTarget() {
   const entries = loopEntries();
+  loopDone = 0;
   if (!sentenceLoopOn || !entries) { loopIndex = -1; return; }
   const audio = document.getElementById('audio');
   loopIndex = sentenceAt(entries, audio ? (audio.currentTime || 0) : 0);
@@ -138,6 +169,7 @@ function toggleSentenceLoop() {
   sentenceLoopOn = !sentenceLoopOn;
   try { localStorage.setItem(LOOP_KEY, sentenceLoopOn ? '1' : '0'); } catch (e) {}
   const audio = document.getElementById('audio');
+  loopDone = 0;
   if (sentenceLoopOn) {
     loopIndex = -1;
     syncLoopTarget();
@@ -148,12 +180,13 @@ function toggleSentenceLoop() {
   updateLoopUI();
 }
 
-// 点歌词某一句（seekToLyricLine 调用）：循环对象立即换到这一句
+// 点歌词某一句（seekToLyricLine 调用）：循环对象立即换到这一句并重新计数
 function onLyricLineSeek(i) {
   if (!sentenceLoopOn) return;
   const entries = loopEntries();
   if (!entries || i < 0 || i >= entries.length) return;
   loopIndex = i;
+  loopDone = 0;
   updateLoopUI();
 }
 
@@ -175,14 +208,32 @@ function tickSentenceLoop() {
   const step = sentenceLoopStep(entries, loopIndex, t, loopPrevTime, audio.duration);
   loopPrevTime = t;
   if (step.type === 'loop') {
-    loopIndex = step.index;
-    audio.currentTime = step.time;
-    loopPrevTime = step.time;
+    // 越过句尾：按设定次数决定 重播本句 / 进入下一句 / 播满结束
+    const decision = nextSentenceLoop(entries, step.index, loopDone, loopPlays);
+    if (decision.type === 'finish') { finishSentenceLoop(); return; }
+    loopIndex = decision.index;
+    loopDone = decision.done;
+    audio.currentTime = decision.time;
+    loopPrevTime = decision.time;
+    updateLoopUI();
     if (typeof syncLyricsHighlight === 'function') syncLyricsHighlight(true);
   } else if (step.type === 'retarget' && step.index !== loopIndex) {
     loopIndex = step.index;
+    loopDone = 0;
     updateLoopUI();
   }
+}
+
+// 播满设定次数且已是最后一句：停止播放并关闭循环（按钮恢复未开启）
+function finishSentenceLoop() {
+  stopLoopWatch();
+  sentenceLoopOn = false;
+  loopIndex = -1;
+  loopDone = 0;
+  try { localStorage.setItem(LOOP_KEY, '0'); } catch (e) {}
+  const audio = document.getElementById('audio');
+  if (audio && !audio.paused) audio.pause();
+  updateLoopUI();
 }
 
 function setupSentenceLoop() {
@@ -195,24 +246,34 @@ function setupSentenceLoop() {
     startLoopWatch();
   });
   audio.addEventListener('pause', stopLoopWatch);
-  // 拖动进度条 / 点歌词跳转：循环目标跟着换到当前位置所在句
+  // 拖动进度条 / 点歌词跳转 / 循环自己跳回句首：
+  //   换到别的句 → 目标跟随并重新计数；还在同一句（含自己跳回句首）→ 保留已播次数
   audio.addEventListener('seeked', () => {
     if (!sentenceLoopOn) return;
     const entries = loopEntries();
     if (!entries) return;
-    loopIndex = sentenceAt(entries, audio.currentTime || 0);
-    loopPrevTime = audio.currentTime || 0;
+    const t = audio.currentTime || 0;
+    const idx = sentenceAt(entries, t);
+    if (idx !== loopIndex) {
+      loopIndex = idx;
+      loopDone = 0;
+    }
+    loopPrevTime = t;
     updateLoopUI();
   });
-  // 播到底（最后一句 / 时长未知）：回到循环句句首再放
+  // 播到音频结尾（最后一句 / 时长未知）：按设定次数重播、换句或结束
   audio.addEventListener('ended', () => {
     stopLoopWatch();
     if (!sentenceLoopOn || isRecording) return;
     const entries = loopEntries();
     if (!entries || loopIndex < 0 || loopIndex >= entries.length) return;
-    const start = entries[loopIndex].time;
-    audio.currentTime = start;
-    loopPrevTime = start;
+    const decision = nextSentenceLoop(entries, loopIndex, loopDone, loopPlays);
+    if (decision.type === 'finish') { finishSentenceLoop(); return; }
+    loopIndex = decision.index;
+    loopDone = decision.done;
+    audio.currentTime = decision.time;
+    loopPrevTime = decision.time;
+    updateLoopUI();
     Promise.resolve(audio.play()).catch(() => {});
   });
 }

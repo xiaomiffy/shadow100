@@ -137,6 +137,12 @@
             <span class="speed-label">循环</span>
             <div class="loop-bar">
               <button id="btn-loop" onclick="toggleSentenceLoop()" aria-pressed="false">🔂 单句循环</button>
+              <div id="loop-count-bar" class="loop-count-bar">
+                <button data-plays="3" onclick="setLoopPlays('3')" aria-pressed="false" title="每句循环 3 次">3</button>
+                <button data-plays="5" onclick="setLoopPlays('5')" aria-pressed="false" title="每句循环 5 次">5</button>
+                <button data-plays="10" onclick="setLoopPlays('10')" aria-pressed="false" title="每句循环 10 次">10</button>
+                <button data-plays="inf" onclick="setLoopPlays('inf')" aria-pressed="false" title="不限次数，一直循环这一句">∞</button>
+              </div>
             </div>
           </div>
           <div id="shadow-now" class="shadow-now hidden"></div>

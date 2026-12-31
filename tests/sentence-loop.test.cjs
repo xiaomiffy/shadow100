@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const core = require('../js/core.js');
 
-const { parseLyrics, sentenceAt, sentenceRange, sentenceLoopStep } = core;
+const { parseLyrics, sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop } = core;
 
 const LRC = '[00:00.50]One\n[00:03.00]Two\n[00:06.00]Three\n[00:09.00]Four';
 const entries = parseLyrics(LRC).entries;
@@ -103,4 +103,60 @@ test('带入解析后的歌词：第二句循环一整圈', () => {
   }
   assert.equal(last.type, 'loop');
   assert.equal(last.time, entries[1].time);
+});
+
+// ---------- 单句循环次数（nextSentenceLoop） ----------
+test('无限循环：每播完一遍都重播本句，已播次数累加', () => {
+  assert.deepEqual(nextSentenceLoop(entries, 1, 0, Infinity), { type: 'replay', index: 1, time: 3, done: 1 });
+  assert.deepEqual(nextSentenceLoop(entries, 1, 1, Infinity), { type: 'replay', index: 1, time: 3, done: 2 });
+  assert.deepEqual(nextSentenceLoop(entries, 3, 99, Infinity), { type: 'replay', index: 3, time: 9, done: 100 });
+});
+
+test('次数非正数 / 缺失按无限处理', () => {
+  assert.equal(nextSentenceLoop(entries, 0, 0, 0).type, 'replay');
+  assert.equal(nextSentenceLoop(entries, 0, 0, NaN).type, 'replay');
+  assert.equal(nextSentenceLoop(entries, 0, 0, undefined).type, 'replay');
+});
+
+test('设 3 次：第 1、2 遍播完重播，第 3 遍播完进入下一句并重新计数', () => {
+  // 第 2 句 [3, 6)，设每句 3 次
+  const r1 = nextSentenceLoop(entries, 1, 0, 3);
+  assert.deepEqual(r1, { type: 'replay', index: 1, time: 3, done: 1 });
+  const r2 = nextSentenceLoop(entries, 1, r1.done, 3);
+  assert.deepEqual(r2, { type: 'replay', index: 1, time: 3, done: 2 });
+  const r3 = nextSentenceLoop(entries, 1, r2.done, 3);
+  assert.deepEqual(r3, { type: 'advance', index: 2, time: 6, done: 0 });
+});
+
+test('设 5 次 / 10 次：循环满设定次数才进入下一句', () => {
+  for (const plays of [5, 10]) {
+    let done = 0, result = null, replays = 0;
+    for (let i = 0; i < plays; i++) {
+      result = nextSentenceLoop(entries, 0, done, plays);
+      if (result.type === 'replay') { replays++; done = result.done; }
+    }
+    assert.equal(result.type, 'advance', `设 ${plays} 次应进入下一句`);
+    assert.equal(result.index, 1);
+    assert.equal(result.time, 3);
+    assert.equal(replays, plays - 1, `前 ${plays - 1} 遍重播，第 ${plays} 遍换句`);
+  }
+});
+
+test('最后一句播满次数：结束（不换句）', () => {
+  assert.deepEqual(nextSentenceLoop(entries, 3, 0, 3), { type: 'replay', index: 3, time: 9, done: 1 });
+  assert.deepEqual(nextSentenceLoop(entries, 3, 1, 3), { type: 'replay', index: 3, time: 9, done: 2 });
+  assert.deepEqual(nextSentenceLoop(entries, 3, 2, 3), { type: 'finish' });
+});
+
+test('次数为 1：播完一遍直接进入下一句', () => {
+  assert.deepEqual(nextSentenceLoop(entries, 0, 0, 1), { type: 'advance', index: 1, time: 3, done: 0 });
+  assert.deepEqual(nextSentenceLoop(entries, 3, 0, 1), { type: 'finish' });
+});
+
+test('异常输入：空歌词 / 越界序号 → 结束；已播次数异常按 0 算', () => {
+  assert.equal(nextSentenceLoop([], 0, 0, 3).type, 'finish');
+  assert.equal(nextSentenceLoop(entries, -1, 0, 3).type, 'finish');
+  assert.equal(nextSentenceLoop(entries, 4, 0, 3).type, 'finish');
+  assert.deepEqual(nextSentenceLoop(entries, 0, NaN, 3), { type: 'replay', index: 0, time: 0.5, done: 1 });
+  assert.deepEqual(nextSentenceLoop(entries, 0, -5, 3), { type: 'replay', index: 0, time: 0.5, done: 1 });
 });

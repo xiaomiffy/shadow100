@@ -164,6 +164,29 @@ function sentenceLoopStep(entries, index, time, prevTime, duration) {
   return { type: 'none' };
 }
 
+// 播到句尾之后的走法（单句循环次数）：
+//   entries  歌词句
+//   index    刚播完的句序号
+//   done     此前已完整播完的次数（不含这一次）
+//   plays    设定次数（3/5/10…；Infinity 或非正数 = 无限）
+// 返回 { type: 'replay', index, time, done }   还没到次数 → 重播本句（done = 已完整播完几次）
+//      { type: 'advance', index, time, done: 0 } 到了次数且还有下一句 → 进入下一句句首
+//      { type: 'finish' }                        到了次数且已是最后一句 → 结束循环
+function nextSentenceLoop(entries, index, done, plays) {
+  if (!Array.isArray(entries) || !entries.length || index < 0 || index >= entries.length) {
+    return { type: 'finish' };
+  }
+  const unlimited = !(Number.isFinite(plays) && plays > 0);
+  const completed = (Number.isFinite(done) && done > 0 ? done : 0) + 1;
+  if (unlimited || completed < plays) {
+    return { type: 'replay', index, time: entries[index].time, done: completed };
+  }
+  if (index + 1 < entries.length) {
+    return { type: 'advance', index: index + 1, time: entries[index + 1].time, done: 0 };
+  }
+  return { type: 'finish' };
+}
+
 // ==========================================================================
 // 文本导入计划（生词 / 歌词 TXT、LRC）
 // ==========================================================================
@@ -380,7 +403,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     TEXT_TABS, TEXT_TYPE_NAME,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
-    sentenceAt, sentenceRange, sentenceLoopStep,
+    sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,
     detectTextType, lessonNumFromName, labelOfLesson, looksLikeLrc,
     stripTypeWords, normKey, buildLessonLookup, matchLessonForFile, planTextImport,
     ZIP_AUDIO_EXT, ZIP_TEXT_EXT, ZIP_MIME,
