@@ -31,9 +31,11 @@ async function init() {
   setupSentenceLoop();
   setupABLoop();
   setupAlternate();
+  setupAutoShadow();
   updateLoopUI();
   updateABUI();
   updateAltUI();
+  updateAutoUI();
   const vEl = document.getElementById('app-version');
   if (vEl) vEl.textContent = `影子100 v${APP_VERSION}`;
   const sv = document.getElementById('settings-version');
@@ -122,7 +124,7 @@ function stopLoopWatch() {
 function updateLoopUI() {
   const btn = document.getElementById('btn-loop');
   if (!btn) return;
-  const recording = !!isRecording;
+  const recording = !!isRecording || autoShadowOn;
   btn.classList.toggle('active', sentenceLoopOn);
   btn.setAttribute('aria-pressed', String(sentenceLoopOn));
   btn.disabled = recording;
@@ -165,7 +167,7 @@ function syncLoopTarget() {
 }
 
 function toggleSentenceLoop() {
-  if (isRecording) return;   // 录音中播放由录音接管
+  if (isRecording || autoShadowOn) return;   // 录音中 / 自动跟读中由当前流程接管
   if (!sentenceLoopOn && !loopEntries()) {
     alert('单句循环需要带时间标签的歌词（LRC）。\n请先在首页点「📝 导入生词/歌词」导入这一课的歌词，并在「🎧 原声」下播放。');
     return;
@@ -340,7 +342,7 @@ function updateABUI() {
   const lBtn = document.getElementById('btn-ab-loop');
   const cBtn = document.getElementById('btn-ab-clear');
   const status = document.getElementById('ab-status');
-  const locked = !!isRecording || shadowMode !== 'original';
+  const locked = !!isRecording || shadowMode !== 'original' || autoShadowOn;
   aBtn.textContent = Number.isFinite(abA) ? `A ${fmtABSec(abA)}` : 'A 起点';
   bBtn.textContent = Number.isFinite(abB) ? `B ${fmtABSec(abB)}` : 'B 终点';
   aBtn.classList.toggle('set', Number.isFinite(abA));
@@ -353,14 +355,14 @@ function updateABUI() {
   lBtn.setAttribute('aria-pressed', String(abLoopOn));
   lBtn.textContent = abLoopOn ? '🔁 循环中' : '🔁 A-B';
   if (cBtn) {
-    cBtn.disabled = !!isRecording || (!Number.isFinite(abA) && !Number.isFinite(abB) && !abLoopOn);
+    cBtn.disabled = !!isRecording || autoShadowOn || (!Number.isFinite(abA) && !Number.isFinite(abB) && !abLoopOn);
   }
   if (status) status.textContent = abStatusText();
 }
 
 // 记录当前播放位置为 A 或 B
 function setABPoint(which) {
-  if (isRecording || shadowMode !== 'original') return;
+  if (isRecording || autoShadowOn || shadowMode !== 'original') return;
   if (!hasPlayableAudio(currentLesson)) {
     alert('这一课还没有可播放的语音，无法设置 A-B 区间。');
     return;
@@ -387,7 +389,7 @@ function setABPoint(which) {
 }
 
 function toggleABLoop() {
-  if (isRecording || shadowMode !== 'original') return;
+  if (isRecording || autoShadowOn || shadowMode !== 'original') return;
   if (abLoopOn) {
     abLoopOn = false;
     stopABWatch();
@@ -515,7 +517,7 @@ function updateAltUI() {
   const recording = !!isRecording;
   btn.classList.toggle('active', altOn);
   btn.setAttribute('aria-pressed', String(altOn));
-  btn.disabled = recording;
+  btn.disabled = recording || autoShadowOn;
   btn.textContent = altOn ? '⏹ 停止交替' : '🔁 原声 ⇄ 我的上一次';
   const status = document.getElementById('alt-status');
   if (status) {
@@ -575,7 +577,7 @@ async function startAltRecordPhase() {
 }
 
 async function toggleAlternate() {
-  if (isRecording || altBusy) return;
+  if (isRecording || altBusy || autoShadowOn) return;
   if (altOn) { stopAlternate(); return; }
   if (!currentLesson) return;
   if (!hasPlayableAudio(currentLesson)) {
@@ -632,6 +634,395 @@ function setupAlternate() {
     if (!altOn || isRecording) return;
     if (altPhase === 'original') startAltRecordPhase();
     else if (altPhase === 'record') startAltOriginalPhase();
+  });
+}
+
+// ========== 自动跟读：逐句「播放原声 → 录音 → 回放 → 下一句」 ==========
+// 需要带时间标签的歌词（LRC）和可播放的原声；全程只用原声。
+// 与手动录音、交替播放、单句循环、A-B 循环、跟读自己的录音互斥；离开课程或切到后台时自动停止，
+// 已经录到的片段会保存，不会丢录，也不会卡在某个阶段。
+let autoShadowOn = false;
+let autoSession = 0;          // 每次开始/停止都 +1，异步回调据此判断是否过期
+let autoPhase = '';           // '' | 'play' | 'record' | 'playback'
+let autoIndex = -1;           // 当前句序号
+let autoTotal = 0;            // 总句数
+let autoEntries = null;       // 本次会话的歌词句快照（只保留时间）
+let autoLessonId = null;      // 本次会话所属课程
+let autoStream = null;        // 整个会话共用的麦克风流
+let autoRecorder = null;      // 当前段的 MediaRecorder
+let autoChunks = [];
+let autoTimer = null;         // 播放边界检查 / 录音窗口计时
+let autoRecordStart = 0;
+let autoRange = null;         // 当前句 { start, end }
+let autoLastSentenceMs = 0;   // 当前句时长（毫秒），决定录音窗口
+let autoPendingBlob = null;   // 刚录好、等待回放的录音
+let autoPlayUrl = null;       // 回放录音用的 blob URL
+let autoSaved = 0;            // 本次已保存的录音条数
+let autoLastMsg = '';         // 结束后留在状态栏里的说明
+let autoBusy = false;         // 正在申请麦克风 / 启动
+let autoSourceIsRecord = false; // 主播放器当前放的是回放录音（不是原声）
+
+function isAutoShadowActive() { return autoShadowOn; }
+// 歌词面板高亮用：自动跟读时固定高亮当前句（播放 / 录音 / 回放阶段都指同一句）
+function autoShadowLyricIndex() { return (autoShadowOn && autoPhase) ? autoIndex : -1; }
+
+function clearAutoTimer() {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+}
+
+function autoPhaseLabel() {
+  if (!autoShadowOn) return autoLastMsg || '';
+  const head = `自动跟读 第${autoIndex + 1}/${autoTotal}句`;
+  if (autoPhase === 'play') return `${head} · 正在播放原声`;
+  if (autoPhase === 'record') return `${head} · 录音中…（第${autoSaved + 1}段）`;
+  if (autoPhase === 'playback') return `${head} · 正在回放我的录音`;
+  return head;
+}
+
+function updateAutoUI() {
+  const btn = document.getElementById('btn-auto');
+  if (!btn) return;
+  btn.disabled = !!isRecording || autoBusy;
+  btn.classList.toggle('active', autoShadowOn);
+  btn.setAttribute('aria-pressed', String(autoShadowOn));
+  btn.textContent = autoBusy ? '⏳ 准备中…' : (autoShadowOn ? '⏹ 停止自动跟读' : '▶ 自动跟读');
+  const rbtn = document.getElementById('btn-record');
+  if (rbtn) rbtn.disabled = autoShadowOn;
+  const status = document.getElementById('auto-status');
+  if (status) {
+    const text = autoPhaseLabel();
+    status.classList.toggle('hidden', !text);
+    status.textContent = text;
+  }
+}
+
+function toggleAutoShadow() {
+  if (autoBusy) return;
+  if (autoShadowOn) { stopAutoShadow('自动跟读已停止'); return; }
+  if (isRecording) return;
+  startAutoShadow();
+}
+
+async function startAutoShadow() {
+  if (!currentLesson) return;
+  const lyr = getLessonLyrics();
+  const entries = lyr && lyr.synced && Array.isArray(lyr.entries) ? lyr.entries : null;
+  if (!entries || !entries.length) {
+    alert('自动跟读需要带时间标签的歌词（LRC）。\n请先在首页点「📝 导入生词/歌词」导入这一课的歌词，再来使用。');
+    return;
+  }
+  if (!hasPlayableAudio(currentLesson)) {
+    alert('这一课还没有可播放的原声，无法自动跟读。\n请先导入语音。');
+    return;
+  }
+
+  let micExplained = false;
+  try { micExplained = localStorage.getItem('shadow_mic_explained') === '1'; } catch (e) {}
+  if (!micExplained) {
+    if (!confirm('自动跟读需要使用麦克风录音。\n录音只保存在本机，不会上传。\n\n点“确定”后，系统会请求麦克风权限。')) return;
+    try { localStorage.setItem('shadow_mic_explained', '1'); } catch (e) {}
+  }
+
+  const lessonId = currentLesson.id;
+  autoBusy = true;
+  autoLastMsg = '';
+  updateAutoUI();
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: { ideal: true },
+        noiseSuppression: { ideal: true },
+        autoGainControl: { ideal: true },
+        channelCount: { ideal: 1 }
+      }
+    });
+  } catch (e) {
+    autoBusy = false;
+    updateAutoUI();
+    alert('无法使用麦克风：' + (e && e.message ? e.message : e) + '\n自动跟读需要麦克风权限，请在系统设置里允许后再试。');
+    return;
+  }
+  if (!currentLesson || currentLesson.id !== lessonId) {
+    try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    autoBusy = false;
+    updateAutoUI();
+    return;
+  }
+
+  try {
+    if (altOn) stopAlternate();
+    stopPlayback();
+    if (sentenceLoopOn) stopSentenceLoop();
+    if (abLoopOn) { abLoopOn = false; stopABWatch(); updateABUI(); }
+    if (shadowMode !== 'original') {
+      shadowMode = 'original';
+      await applyShadowSource();
+    }
+    if (!currentLesson || currentLesson.id !== lessonId) {
+      try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      autoBusy = false;
+      updateAutoUI();
+      return;
+    }
+    autoSession++;
+    autoStream = stream;
+    autoLessonId = lessonId;
+    autoEntries = entries.map(e => ({ time: e.time }));
+    autoTotal = autoEntries.length;
+    autoSaved = 0;
+    autoPendingBlob = null;
+    autoSourceIsRecord = false;
+    autoLastMsg = '';
+    autoShadowOn = true;
+    autoBusy = false;
+    updateLoopUI();
+    updateABUI();
+    updateAltUI();
+    enterAutoState(autoShadowStart(autoTotal, 0), autoSession);
+  } catch (e) {
+    try { stream.getTracks().forEach(t => t.stop()); } catch (e2) {}
+    autoBusy = false;
+    autoShadowOn = false;
+    updateAutoUI();
+    alert('自动跟读启动失败：' + (e && e.message ? e.message : e));
+  }
+}
+
+function enterAutoState(state, session) {
+  if (session !== autoSession || !autoShadowOn) return;
+  clearAutoTimer();
+  if (!state || state.phase === 'done') { finishAutoShadow(); return; }
+  autoPhase = state.phase;
+  autoIndex = state.index;
+  updateAutoUI();
+  if (typeof renderTextPanel === 'function') renderTextPanel();
+  if (typeof syncLyricsHighlight === 'function') syncLyricsHighlight(true);
+  if (autoPhase === 'play') autoRunPlay(session);
+  else if (autoPhase === 'record') autoRunRecord(session);
+  else if (autoPhase === 'playback') autoRunPlayback(session);
+}
+
+function advanceAuto(session) {
+  if (session !== autoSession || !autoShadowOn) return;
+  const next = autoShadowNext({ phase: autoPhase, index: autoIndex }, autoTotal);
+  if (!next || next.phase === 'done') { finishAutoShadow(); return; }
+  enterAutoState(next, session);
+}
+
+// 本句在音频里的时长（毫秒），用于决定录音窗口
+function autoSentenceMsFromRange(audio) {
+  if (!autoRange) return 0;
+  let end = autoRange.end;
+  if (!Number.isFinite(end) && audio && Number.isFinite(audio.duration)) end = audio.duration;
+  if (!Number.isFinite(end)) end = autoRange.start + 2;
+  return Math.max(0, Math.round((end - autoRange.start) * 1000));
+}
+
+// 阶段 1：只播当前这一句原声
+function autoRunPlay(session) {
+  const audio = document.getElementById('audio');
+  if (!audio) return;
+  autoSourceIsRecord = false;
+  loadOriginalAudio();
+  applySpeed();
+  autoRange = autoShadowRange(autoEntries, autoIndex, NaN);
+  if (!autoRange) { advanceAuto(session); return; }
+  try { audio.currentTime = autoRange.start; } catch (e) {}
+  Promise.resolve(audio.play()).catch(() => {});
+  autoTimer = setInterval(() => {
+    if (session !== autoSession || !autoShadowOn || autoPhase !== 'play') return;
+    if (audio.paused || audio.ended) return;
+    let end = autoRange ? autoRange.end : Infinity;
+    if (!Number.isFinite(end) && Number.isFinite(audio.duration) && audio.duration > 0) end = audio.duration;
+    if (!Number.isFinite(end)) return;
+    const t = audio.currentTime || 0;
+    if (t >= end - 0.03) {
+      clearAutoTimer();
+      try { audio.pause(); } catch (e) {}
+      autoLastSentenceMs = autoSentenceMsFromRange(audio);
+      advanceAuto(session);
+    }
+  }, 40);
+}
+
+// 阶段 2：录音，窗口按句子时长自动结束
+function autoRunRecord(session) {
+  const audio = document.getElementById('audio');
+  if (audio) { try { audio.pause(); } catch (e) {} }
+  if (!autoStream || !autoStream.active) {
+    stopAutoShadow('麦克风已断开，自动跟读已停止');
+    return;
+  }
+  let mimeType = '';
+  for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']) {
+    if (MediaRecorder.isTypeSupported(t)) { mimeType = t; break; }
+  }
+  let rec;
+  try {
+    rec = mimeType
+      ? new MediaRecorder(autoStream, { mimeType, audioBitsPerSecond: 128000 })
+      : new MediaRecorder(autoStream);
+  } catch (e) {
+    stopAutoShadow('无法开始录音，自动跟读已停止');
+    return;
+  }
+
+  const mySession = session;
+  const lessonId = autoLessonId;
+  const startTime = Date.now();
+  let finalized = false;
+  let hadError = false;
+  autoRecorder = rec;
+  autoChunks = [];
+  autoRecordStart = startTime;
+
+  const finalize = async () => {
+    if (finalized) return;
+    finalized = true;
+    if (autoRecorder === rec) autoRecorder = null;
+    const blob = autoChunks.length ? new Blob(autoChunks, { type: rec.mimeType || mimeType || 'audio/webm' }) : null;
+    autoChunks = [];
+    const duration = Math.max(0, (Date.now() - startTime) / 1000);
+    if (blob && blob.size > 0) {
+      const saved = await saveAutoRecord(lessonId, blob, duration, mySession);
+      if (saved) autoPendingBlob = saved;
+    }
+    if (mySession !== autoSession || !autoShadowOn) return;   // 期间已停止：已保存当前片段，不再继续
+    if (hadError) {
+      stopAutoShadow('录音被系统中断，自动跟读已停止（已录部分已保存）');
+      return;
+    }
+    advanceAuto(mySession);
+  };
+
+  rec.ondataavailable = e => { if (e.data && e.data.size) autoChunks.push(e.data); };
+  rec.onstop = () => { finalize(); };
+  rec.onerror = () => {
+    hadError = true;
+    try { if (rec.state !== 'inactive') rec.stop(); } catch (e) { finalize(); }
+  };
+
+  try {
+    rec.start();
+  } catch (e) {
+    finalized = true;
+    autoRecorder = null;
+    stopAutoShadow('无法开始录音，自动跟读已停止');
+    return;
+  }
+
+  const windowMs = autoShadowRecordMs(autoLastSentenceMs);
+  autoTimer = setInterval(() => {
+    if (mySession !== autoSession || !autoShadowOn || autoPhase !== 'record') { clearAutoTimer(); return; }
+    if (Date.now() - startTime < windowMs) return;
+    clearAutoTimer();
+    try { if (rec.state !== 'inactive') rec.stop(); } catch (e) { finalize(); }
+  }, 40);
+}
+
+async function saveAutoRecord(lessonId, blob, duration, session) {
+  try {
+    const records = await getRecordsByLesson(lessonId);
+    const attempt = records.reduce((m, r) => Math.max(m, r.attempt || 0), 0) + 1;
+    await addRecord({ lessonId, attempt, blob, duration, time: Date.now() });
+    if (session === autoSession) autoSaved++;
+    if (currentLesson && currentLesson.id === lessonId && typeof renderPractice === 'function') await renderPractice();
+    return blob;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 阶段 3：回放刚录好的这一段
+function autoRunPlayback(session) {
+  const audio = document.getElementById('audio');
+  if (!audio) return;
+  const blob = autoPendingBlob;
+  autoPendingBlob = null;
+  if (!blob) { advanceAuto(session); return; }
+  autoSourceIsRecord = true;
+  if (autoPlayUrl) { try { URL.revokeObjectURL(autoPlayUrl); } catch (e) {} autoPlayUrl = null; }
+  autoPlayUrl = URL.createObjectURL(blob);
+  audio.src = autoPlayUrl;
+  applySpeed();
+  try { audio.currentTime = 0; } catch (e) {}
+  Promise.resolve(audio.play()).catch(() => {});
+  autoTimer = setInterval(() => {
+    if (session !== autoSession || !autoShadowOn || autoPhase !== 'playback') { clearAutoTimer(); return; }
+    if (audio.ended || (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.03)) {
+      clearAutoTimer();
+      advanceAuto(session);
+    }
+  }, 120);
+}
+
+function onAutoAudioEnded() {
+  if (!autoShadowOn) return;
+  if (autoPhase === 'play') {
+    clearAutoTimer();
+    autoLastSentenceMs = autoSentenceMsFromRange(document.getElementById('audio'));
+    advanceAuto(autoSession);
+  } else if (autoPhase === 'playback') {
+    clearAutoTimer();
+    advanceAuto(autoSession);
+  }
+}
+
+function finishAutoShadow() {
+  const total = autoTotal;
+  const saved = autoSaved;
+  stopAutoShadow(`自动跟读完成：共 ${total} 句，录了 ${saved} 段`);
+}
+
+function stopAutoShadow(message) {
+  const wasActive = autoShadowOn || !!autoPhase || !!autoStream || !!autoRecorder;
+  autoShadowOn = false;
+  autoSession++;
+  clearAutoTimer();
+  autoPhase = '';
+  autoIndex = -1;
+  autoEntries = null;
+  autoRange = null;
+  autoPendingBlob = null;
+  // 正在录音：停止；onstop 回调仍会把已录到的片段保存下来
+  if (autoRecorder) {
+    const rec = autoRecorder;
+    autoRecorder = null;
+    try { if (rec.state !== 'inactive') rec.stop(); } catch (e) {}
+  }
+  if (autoStream) {
+    try { autoStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    autoStream = null;
+  }
+  const audio = document.getElementById('audio');
+  if (audio) { try { audio.pause(); } catch (e) {} }
+  if (autoPlayUrl) { try { URL.revokeObjectURL(autoPlayUrl); } catch (e) {} autoPlayUrl = null; }
+  if (autoSourceIsRecord) {
+    autoSourceIsRecord = false;
+    if (currentLesson) { loadOriginalAudio(); applySpeed(); }
+  }
+  autoSaved = 0;
+  autoLastMsg = message || '';
+  if (wasActive || message) {
+    updateLoopUI();
+    updateABUI();
+    updateAltUI();
+    if (typeof renderTextPanel === 'function') renderTextPanel();
+    if (typeof syncLyricsHighlight === 'function') syncLyricsHighlight(true);
+  }
+  updateAutoUI();
+}
+
+function setupAutoShadow() {
+  const audio = document.getElementById('audio');
+  if (audio) audio.addEventListener('ended', onAutoAudioEnded);
+  // 切后台 / 锁屏：立即停止并保存已录部分，避免麦克风被系统掐断后卡在某一步
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && autoShadowOn) {
+      stopAutoShadow('已切到后台，自动跟读已停止（已录部分已保存）');
+    }
   });
 }
 
@@ -719,6 +1110,7 @@ function updateShadowUI() {
 
 async function setShadowMode(mode) {
   if (isRecording) return;           // 录音中不允许换母本
+  if (autoShadowOn) stopAutoShadow('自动跟读已停止');
   if (altOn) stopAlternate();
   stopPlayback();
   if (mode === 'last') {
@@ -734,6 +1126,7 @@ async function setShadowMode(mode) {
 
 async function pickShadow(id) {
   if (isRecording) return;
+  if (autoShadowOn) stopAutoShadow('自动跟读已停止');
   if (altOn) stopAlternate();
   stopPlayback();
   shadowMode = 'pick';
@@ -768,9 +1161,10 @@ function getLastLesson(categoryId, lessonIds) {
   return null;
 }
 
-function goHome() { stopAlternate(); clearABLoop(); showView('home'); renderHome(); }
+function goHome() { stopAutoShadow(''); stopAlternate(); clearABLoop(); showView('home'); renderHome(); }
 
 function goCategory() {
+  stopAutoShadow('');
   stopAlternate();
   clearABLoop();
   if (currentCategory) {
@@ -993,6 +1387,7 @@ async function delCategory(catId) {
 
 // ========== 练习页 ==========
 async function openPractice(id) {
+  stopAutoShadow('');   // 换课前先停掉自动跟读（已录部分照常保存）
   currentLesson = await getLesson(id);
   if (!currentLesson) return;
   stopAlternate(true);   // 换课停止交替播放（不恢复旧课音频源）
@@ -1102,6 +1497,7 @@ async function toggleRecord() {
     stopRecord();
     return;
   }
+  if (autoShadowOn) return;   // 自动跟读进行中：先点「停止自动跟读」
 
   // 首次使用麦克风前先说明用途；系统权限弹窗在这之后、真正使用时才出现
   let micExplained = false;
@@ -1176,6 +1572,7 @@ async function toggleRecord() {
     updateLoopUI();
     updateABUI();
     updateAltUI();       // 录音期间交替按钮置灰
+    updateAutoUI();      // 录音期间自动跟读按钮置灰
 
     // 录音期间保持屏幕常亮（防止约1分钟息屏把录音掐断）
     const nat = getNativeUtils();
@@ -1227,6 +1624,7 @@ function stopRecord() {
     updateLoopUI();      // 录音结束后恢复单句循环按钮
     updateABUI();        // 恢复 A-B 区间按钮
     updateAltUI();       // 恢复交替播放按钮
+    updateAutoUI();      // 恢复自动跟读按钮
 
     document.getElementById('btn-record').textContent = '● 开始录音';
     document.getElementById('btn-record').classList.remove('recording');
@@ -1315,6 +1713,7 @@ function stopPlayback() {
 }
 
 async function togglePlayRecord(id) {
+  if (autoShadowOn) stopAutoShadow('自动跟读已停止');
   if (altOn) stopAlternate();   // 手动播放某条录音：停止交替
   // 正在播放的就是它 -> 停止
   if (playingId === id) {
@@ -1362,6 +1761,7 @@ async function downloadRecord(id) {
 
 async function delRecord(id) {
   if (!confirm('确定删除？')) return;
+  if (autoShadowOn) stopAutoShadow('自动跟读已停止');
   if (altOn) stopAlternate();
   await deleteRecord(id);
   if (shadowMode !== 'original') await applyShadowSource();   // 母本被删则自动回退
@@ -1613,6 +2013,7 @@ async function exportRecordingsAndFree() {
     `练习次数、时长、打卡天数等统计记录不会受影响，仍然完整保留。\n\n确定继续？`
   )) return;
 
+  if (autoShadowOn) stopAutoShadow('自动跟读已停止');
   if (altOn) stopAlternate();   // 导出释放空间前先停掉交替播放
 
   const btn = document.getElementById('btn-export-recordings');

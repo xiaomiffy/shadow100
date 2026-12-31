@@ -853,8 +853,8 @@ select:focus-visible,
 .loop-bar > button { flex: 1; min-width: 0; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .loop-count-bar { display: flex; gap: 4px; flex-shrink: 0; }
 .loop-count-bar button { width: 36px; padding: 0; font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.alt-bar { flex: 1; display: flex; gap: 6px; min-width: 0; }
-.alt-bar button {
+.alt-bar, .auto-bar { flex: 1; display: flex; gap: 6px; min-width: 0; }
+.alt-bar button, .auto-bar button {
   flex: 1; min-width: 0;
   height: 36px;
   padding: 0 8px;
@@ -870,9 +870,9 @@ select:focus-visible,
   text-overflow: ellipsis;
   transition: background .15s, color .15s;
 }
-.alt-bar button.active { background: var(--accent); border-color: var(--accent-text); color: var(--accent-ink); }
-.alt-bar button:disabled { opacity: .5; cursor: default; }
-.alt-status {
+.alt-bar button.active, .auto-bar button.active { background: var(--accent); border-color: var(--accent-text); color: var(--accent-ink); }
+.alt-bar button:disabled, .auto-bar button:disabled { opacity: .5; cursor: default; }
+.alt-status, .auto-status {
   margin-top: 6px;
   font-size: 12px;
   font-weight: 600;

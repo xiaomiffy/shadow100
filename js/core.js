@@ -3,6 +3,7 @@
 //   · 歌词解析：parseLyrics / lyricIndexAt / splitInlineBilingual
 //   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
 //   · A-B 区间循环：abRangeValid / abLoopStep
+//   · 自动跟读状态机：autoShadowStart / autoShadowNext / autoShadowRecordMs / autoShadowRange
 //   · 文本导入计划：detectTextType / matchLessonForFile / planTextImport ...
 //   · ZIP 导入计划：classifyZipPaths / planZipImport
 //   · 练习统计：dayKey / computeStats
@@ -212,6 +213,56 @@ function abLoopStep(a, b, time, prevTime) {
   if (crossed || overshoot) return { type: 'loop', time: a };
   if (t < a - 0.15) return { type: 'loop', time: a };   // 播放位置落在起点之前 → 拉回 A
   return { type: 'none' };
+}
+
+// ==========================================================================
+// 自动跟读状态机：逐句「播放原声 → 录音 → 回放 → 下一句」
+// ==========================================================================
+const AUTO_RECORD_MIN_MS = 1500;     // 录音窗口最短 1.5 秒
+const AUTO_RECORD_MAX_MS = 15000;    // 录音窗口最长 15 秒
+const AUTO_RECORD_EXTRA_MS = 600;    // 句子时长之外多留的余量
+const AUTO_RECORD_FACTOR = 1.15;     // 按句子时长放大的系数
+
+// 起始状态：从第 startIndex 句开始；没有歌词句 → done
+function autoShadowStart(total, startIndex) {
+  if (!Number.isFinite(total) || total <= 0) return { phase: 'done', index: -1 };
+  const n = Math.floor(total);
+  const idx = Number.isInteger(startIndex) && startIndex >= 0 && startIndex < n ? startIndex : 0;
+  return { phase: 'play', index: idx };
+}
+
+// 当前阶段完成后推进：
+//   play → record → playback → 下一句 play；最后一句回放完 → done
+function autoShadowNext(state, total) {
+  const n = Number.isFinite(total) ? Math.floor(total) : 0;
+  const s = state || {};
+  if (n <= 0 || !Number.isInteger(s.index) || s.index < 0 || s.index >= n) {
+    return { phase: 'done', index: -1 };
+  }
+  if (s.phase === 'play') return { phase: 'record', index: s.index };
+  if (s.phase === 'record') return { phase: 'playback', index: s.index };
+  if (s.phase === 'playback') {
+    if (s.index + 1 < n) return { phase: 'play', index: s.index + 1 };
+    return { phase: 'done', index: s.index };
+  }
+  return { phase: 'done', index: -1 };
+}
+
+// 某一句的录音窗口时长（毫秒）：句子时长留 15% 余量再加 0.6 秒，限制在 1.5~15 秒
+function autoShadowRecordMs(sentenceMs) {
+  const ms = Number.isFinite(sentenceMs) && sentenceMs > 0 ? sentenceMs : 0;
+  const calc = Math.round(ms * AUTO_RECORD_FACTOR + AUTO_RECORD_EXTRA_MS);
+  return Math.min(AUTO_RECORD_MAX_MS, Math.max(AUTO_RECORD_MIN_MS, calc));
+}
+
+// 第 index 句的起止时间：最后一句到音频结尾；时长未知时 end 为 Infinity（交给 ended 事件收尾）
+function autoShadowRange(entries, index, duration) {
+  if (!Array.isArray(entries) || index < 0 || index >= entries.length) return null;
+  const start = entries[index].time;
+  const next = entries[index + 1];
+  if (next) return { start, end: next.time > start ? next.time : start + 0.5 };
+  if (Number.isFinite(duration) && duration > start) return { start, end: duration };
+  return { start, end: Infinity };
 }
 
 // ==========================================================================
@@ -432,6 +483,7 @@ if (typeof module !== 'undefined' && module.exports) {
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
     sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,
     abRangeValid, abLoopStep,
+    autoShadowStart, autoShadowNext, autoShadowRecordMs, autoShadowRange,
     detectTextType, lessonNumFromName, labelOfLesson, looksLikeLrc,
     stripTypeWords, normKey, buildLessonLookup, matchLessonForFile, planTextImport,
     ZIP_AUDIO_EXT, ZIP_TEXT_EXT, ZIP_MIME,

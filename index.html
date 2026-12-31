@@ -141,6 +141,13 @@
           </div>
           <div id="alt-status" class="alt-status hidden"></div>
           <div class="speed-row">
+            <span class="speed-label">自动</span>
+            <div class="auto-bar">
+              <button id="btn-auto" onclick="toggleAutoShadow()" aria-pressed="false" title="逐句自动：播放原声 → 录音 → 回放 → 下一句">▶ 自动跟读</button>
+            </div>
+          </div>
+          <div id="auto-status" class="auto-status hidden"></div>
+          <div class="speed-row">
             <span class="speed-label">循环</span>
             <div class="loop-bar">
               <button id="btn-loop" onclick="toggleSentenceLoop()" aria-pressed="false">🔂 单句循环</button>
