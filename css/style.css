@@ -569,6 +569,17 @@ select:focus-visible,
   background: var(--accent-soft);
   border-left-color: var(--accent);
 }
+.lrc-row { display: flex; align-items: flex-start; gap: 8px; }
+.lrc-text { flex: 1; min-width: 0; }
+.lrc-count {                                   /* 每句已练次数 */
+  flex-shrink: 0; margin-top: 3px; padding: 1px 7px;
+  font-size: 11.5px; font-weight: 600; line-height: 1.5; white-space: nowrap;
+  color: var(--text-dim); background: var(--surface-3);
+  border: 1px solid var(--border); border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.lrc-count.zero { color: var(--text-faint); opacity: .65; font-weight: 500; }
+.lrc-line.active .lrc-count { color: var(--accent-text); border-color: var(--accent-text); background: var(--surface); }
 .lrc-extra { font-size: calc(var(--ts) - 3px); font-weight: 400; color: var(--text-dim); margin-top: 3px; }
 .lrc-note {
   font-size: 12.5px; color: var(--accent-text); background: var(--accent-soft);

@@ -2,6 +2,7 @@
 // core.js —— 纯逻辑层（无 DOM / 无 IndexedDB / 无全局 UI 状态）
 //   · 歌词解析：parseLyrics / lyricIndexAt / splitInlineBilingual
 //   · 字幕模式：normalizeTextMode / filterEnglishLines
+//   · 按句练习次数：sentencePracticeCounts
 //   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
 //   · A-B 区间循环：abRangeValid / abLoopStep
 //   · 自动跟读状态机：autoShadowStart / autoShadowNext / autoShadowRecordMs / autoShadowRange
@@ -32,6 +33,21 @@ function filterEnglishLines(lines) {
   const arr = Array.isArray(lines) ? lines : [];
   const kept = arr.filter(t => /[A-Za-z]/.test(String(t == null ? '' : t)));
   return kept.length ? kept : arr.slice();
+}
+
+// ---------- 按句练习次数 ----------
+// 从练习记录里统计每句被练了多少次：只有带 sentenceIndex 的记录才算
+// （自动跟读逐句录音会写入，整课录音和旧记录没有这个字段，不计入）。
+// 返回 { 句序号: 次数 }，次数为 0 的句子不出现，显示时按 0 处理。
+function sentencePracticeCounts(records) {
+  const counts = {};
+  (Array.isArray(records) ? records : []).forEach(r => {
+    if (!r) return;
+    const i = r.sentenceIndex;
+    if (!Number.isInteger(i) || i < 0) return;
+    counts[i] = (counts[i] || 0) + 1;
+  });
+  return counts;
 }
 
 // ==========================================================================
@@ -497,6 +513,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     TEXT_TABS, TEXT_TYPE_NAME,
     TEXT_MODES, normalizeTextMode, filterEnglishLines,
+    sentencePracticeCounts,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
     sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,
     abRangeValid, abLoopStep,

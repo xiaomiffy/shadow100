@@ -2,6 +2,7 @@
 // 课程文本：生词（核心 / 拓展 / 专有名词等放在同一个文件里）+ 歌词（课文原文，可随播放同步）
 //   · 练习页两个按钮「生词」「歌词」，默认全部关闭，点开才显示，一次只开一个；录音时也可以看着歌词跟读
 //   · 导入：首页「导入生词/歌词」，一次选多个 TXT，按文件名自动识别类型和课号
+//   · 按句练习次数：带时间标签的歌词每句右侧显示已练次数（来自带 sentenceIndex 的逐句练习记录）
 // 数据存在课程对象里：vocabText（字符串）、lyrics（字符串）
 // 需要在 core.js、db.js、privacy.js（escHtml）之后、app.js 之前加载。
 // ==========================================================================
@@ -15,6 +16,7 @@ let curLyrics = null;         // 当前已解析的歌词
 let curLyricsKey = '';        // curLyrics 对应的课程内容标识（缓存用）
 let lrcActive = -1;           // 当前高亮的歌词行
 let lrcLockUntil = 0;         // 用户手动滑动后，暂停自动滚动到这个时间点
+let sentenceCounts = {};      // 当前课程每句已练次数（{ 句序号: 次数 }），来自带 sentenceIndex 的练习记录
 
 // ---------- 字号 ----------
 function loadTextSize() {
@@ -197,11 +199,30 @@ function renderLyricsBody() {
   const clickable = lyricsFollowsAudio();   // 跟读录音 / 交替播放录音时不可点跳
   const showExtra = textMode === 'bilingual';   // 英文模式：隐藏中文翻译
   html += lyr.head.map(t => `<div class="lrc-head">${escHtml(t)}</div>`).join('');
-  html += lyr.entries.map((e, i) =>
-    `<div class="lrc-line${clickable ? ' clickable' : ''}" data-i="${i}"${clickable ? ' role="button" title="跳到这一句"' : ''}>${escHtml(e.text)}`
-    + (showExtra ? e.extra.map(x => `<div class="lrc-extra">${escHtml(x)}</div>`).join('') : '') + '</div>'
-  ).join('');
+  html += lyr.entries.map((e, i) => {
+    const n = sentenceCounts[i] || 0;
+    return `<div class="lrc-line${clickable ? ' clickable' : ''}" data-i="${i}"${clickable ? ' role="button" title="跳到这一句"' : ''}>`
+      + `<div class="lrc-row"><span class="lrc-text">${escHtml(e.text)}</span>`
+      + `<span class="lrc-count${n ? '' : ' zero'}" title="这一句已练 ${n} 次">${n} 次</span></div>`
+      + (showExtra ? e.extra.map(x => `<div class="lrc-extra">${escHtml(x)}</div>`).join('') : '')
+      + '</div>';
+  }).join('');
   return html;
+}
+
+// 练习记录变化后刷新每句的已练次数（原地更新数字，不重建面板、不打断滚动）
+function updateSentenceCounts(records) {
+  sentenceCounts = (typeof sentencePracticeCounts === 'function') ? sentencePracticeCounts(records) : {};
+  const body = document.getElementById('text-body');
+  if (!body) return;
+  body.querySelectorAll('.lrc-line').forEach(el => {
+    const n = sentenceCounts[el.dataset.i] || 0;
+    const badge = el.querySelector('.lrc-count');
+    if (!badge) return;
+    badge.textContent = `${n} 次`;
+    badge.classList.toggle('zero', n === 0);
+    badge.title = `这一句已练 ${n} 次`;
+  });
 }
 
 // 当前课程的已解析歌词：歌词面板没打开时也能取到（单句循环要用），按内容缓存

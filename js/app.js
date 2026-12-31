@@ -871,6 +871,7 @@ function autoRunRecord(session) {
 
   const mySession = session;
   const lessonId = autoLessonId;
+  const sentenceIndex = autoIndex;    // 这一段属于哪一句（停止时 autoIndex 会被清空，先记下来）
   const startTime = Date.now();
   let finalized = false;
   let hadError = false;
@@ -886,7 +887,7 @@ function autoRunRecord(session) {
     autoChunks = [];
     const duration = Math.max(0, (Date.now() - startTime) / 1000);
     if (blob && blob.size > 0) {
-      const saved = await saveAutoRecord(lessonId, blob, duration, mySession);
+      const saved = await saveAutoRecord(lessonId, blob, duration, mySession, sentenceIndex);
       if (saved) autoPendingBlob = saved;
     }
     if (mySession !== autoSession || !autoShadowOn) return;   // 期间已停止：已保存当前片段，不再继续
@@ -922,11 +923,13 @@ function autoRunRecord(session) {
   }, 40);
 }
 
-async function saveAutoRecord(lessonId, blob, duration, session) {
+async function saveAutoRecord(lessonId, blob, duration, session, sentenceIndex) {
   try {
     const records = await getRecordsByLesson(lessonId);
     const attempt = records.reduce((m, r) => Math.max(m, r.attempt || 0), 0) + 1;
-    await addRecord({ lessonId, attempt, blob, duration, time: Date.now() });
+    const record = { lessonId, attempt, blob, duration, time: Date.now() };
+    if (Number.isInteger(sentenceIndex) && sentenceIndex >= 0) record.sentenceIndex = sentenceIndex;   // 按句练习次数靠它统计
+    await addRecord(record);
     if (session === autoSession) autoSaved++;
     if (currentLesson && currentLesson.id === lessonId && typeof renderPractice === 'function') await renderPractice();
     return blob;
@@ -1432,6 +1435,7 @@ async function renderPractice() {
 
   const records = await getRecordsByLesson(currentLesson.id);
   const count = records.length;
+  if (typeof updateSentenceCounts === 'function') updateSentenceCounts(records);   // 刷新每句已练次数
 
   document.getElementById('p-count').textContent = count;
   document.getElementById('p-target').textContent = TARGET;

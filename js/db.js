@@ -148,6 +148,8 @@ async function deleteCategory(id) {
 }
 
 // ========== 录音 ==========
+// record: { lessonId, attempt, blob?, duration, time, sentenceIndex? }
+//   sentenceIndex：自动跟读逐句录音时写入，表示属于第几句（从 0 开始）；整课录音 / 旧记录没有这个字段
 async function addRecord(record) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
