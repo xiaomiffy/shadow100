@@ -1265,6 +1265,121 @@ async function renderStats() {
     cell.title = `${d.getMonth() + 1}月${d.getDate()}日` + (dayMap[k] ? ` · 练${dayMap[k].count}次` : '');
     strip.appendChild(cell);
   }
+
+  // 完成度：按课程（次数 / 达标 100，口径同分类页）与按句（带 sentenceIndex 的记录 + 带时间轴歌词）
+  const compLessons = curCat
+    ? lessons.filter(l => (l.categoryId || 1) === curCat.id)
+    : lessons.slice();
+  renderCompletion(completionOverview(compLessons, records, TARGET), streak, best);
+}
+
+// 完成度区块：汇总（达标课程 / 已练句子）+ 每课进度条；点课程展开逐句次数，可直达练习
+function renderCompletion(ov, streak, best) {
+  const sumEl = document.getElementById('st-comp-sum');
+  const listEl = document.getElementById('st-comp-list');
+  const streakEl = document.getElementById('st-comp-streak');
+  if (!sumEl || !listEl) return;
+  if (streakEl) streakEl.textContent = `连续练习 ${streak} 天 · 最长 ${best} 天`;
+
+  if (!ov.lessonTotal) {
+    sumEl.innerHTML = '';
+    listEl.innerHTML = '<div class="comp-empty">还没有课程，导入内容后会按课程和句子显示完成度</div>';
+    return;
+  }
+
+  const lessonPct = Math.round(ov.lessonDone / ov.lessonTotal * 100);
+  const sum = [
+    '<div class="comp-sum-row">'
+    + `<div class="comp-sum-top"><span>课程达标（练满 ${TARGET} 次）</span><b>${ov.lessonDone} / ${ov.lessonTotal} 课</b></div>`
+    + `<div class="comp-bar"><div class="comp-fill${ov.lessonDone === ov.lessonTotal ? ' green' : ''}" style="width:${lessonPct}%"></div></div>`
+    + '</div>'
+  ];
+  if (ov.sentenceTotal > 0) {
+    sum.push(
+      '<div class="comp-sum-row">'
+      + `<div class="comp-sum-top"><span>已练句子（练过至少 1 次）</span><b>${ov.sentencePracticed} / ${ov.sentenceTotal} 句</b></div>`
+      + `<div class="comp-bar"><div class="comp-fill blue" style="width:${ov.sentencePercent}%"></div></div>`
+      + '</div>'
+    );
+  }
+  if (ov.sentenceTotal === 0) {
+    sum.push('<div class="comp-hint">这些课程的歌词没有时间轴（或尚未导入歌词），暂只按整课次数统计</div>');
+  } else if (ov.sentenceLessons < ov.lessonTotal) {
+    sum.push(`<div class="comp-hint">另有 ${ov.lessonTotal - ov.sentenceLessons} 课未参与按句统计（歌词没有时间轴或尚未导入）</div>`);
+  }
+  sumEl.innerHTML = sum.join('');
+
+  listEl.innerHTML = '';
+  ov.items.forEach(it => {
+    const l = it.lesson;
+    const num = `${l.book}-${String(l.lesson).padStart(2, '0')}`;
+    const title = l.title || `第${l.lesson}课`;
+    const sentText = it.sentenceTotal > 0
+      ? `练过 ${it.sentencePracticed}/${it.sentenceTotal} 句`
+      : (it.hasLyrics ? '歌词无时间轴' : '未导入歌词');
+    let lastText = '还没练过';
+    if (it.lastTime > 0) {
+      const d = new Date(it.lastTime);
+      lastText = `${d.getMonth() + 1}月${d.getDate()}日`;
+    }
+    let detailHtml;
+    if (it.sentenceTotal > 0) {
+      detailHtml = '<div class="comp-sents">' + it.sentences.map((s, i) =>
+        `<div class="comp-sent${s.count > 0 ? ' hit' : ''}">`
+        + `<span class="cs-idx">${i + 1}</span>`
+        + `<span class="cs-text">${escHtml(s.text)}</span>`
+        + `<span class="cs-cnt">${s.count} 次</span></div>`
+      ).join('') + '</div>';
+    } else {
+      detailHtml = `<div class="comp-nolyrics">${it.hasLyrics
+        ? '这一课的歌词没有时间轴，按句统计只在带时间轴的歌词上生效；整课练习次数照常统计。'
+        : '这一课还没有导入歌词，先按整课练习次数统计。'}</div>`;
+    }
+
+    const div = document.createElement('div');
+    div.className = 'comp-item' + (it.done ? ' done' : '');
+    div.dataset.lessonId = String(l.id);
+    div.innerHTML =
+      '<div class="comp-row" role="button" tabindex="0" aria-expanded="false">'
+      + `<div class="comp-num">${escHtml(num)}</div>`
+      + '<div class="comp-main">'
+      + `<div class="comp-title">${escHtml(title)}${it.done ? '<span class="comp-badge">已达标</span>' : ''}</div>`
+      + `<div class="comp-sub">整课 <b>${it.count}</b>/${it.target} 次 · ${sentText}</div>`
+      + `<div class="comp-bar"><div class="comp-fill" style="width:${it.percent}%"></div></div>`
+      + '</div>'
+      + '<div class="comp-arrow">▾</div>'
+      + '</div>'
+      + `<div class="comp-detail" hidden>${detailHtml}`
+      + `<div class="comp-foot"><span class="comp-last">最近练习：${lastText}</span>`
+      + '<button type="button" class="comp-go">去练习 ›</button></div></div>';
+
+    const row = div.querySelector('.comp-row');
+    const det = div.querySelector('.comp-detail');
+    const toggle = () => {
+      const open = !div.classList.contains('open');
+      listEl.querySelectorAll('.comp-item.open').forEach(o => {
+        o.classList.remove('open');
+        const d = o.querySelector('.comp-detail');
+        if (d) d.hidden = true;
+        const r = o.querySelector('.comp-row');
+        if (r) r.setAttribute('aria-expanded', 'false');
+      });
+      if (open) {
+        div.classList.add('open');
+        det.hidden = false;
+        row.setAttribute('aria-expanded', 'true');
+      }
+    };
+    row.onclick = toggle;
+    row.onkeydown = e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+    };
+    div.querySelector('.comp-go').onclick = e => {
+      e.stopPropagation();
+      openPractice(l.id);
+    };
+    listEl.appendChild(div);
+  });
 }
 
 let manageMode = false;

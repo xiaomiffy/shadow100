@@ -11,6 +11,7 @@
 //   · ZIP 导入计划：classifyZipPaths / planZipImport
 //   · 练习统计：dayKey / computeStats
 //   · 每日目标：normalizeDailyGoal / dailyGoalProgress
+//   · 完成度：lessonCompletion / completionOverview
 // 浏览器里以普通脚本加载（全局函数），Node 里可通过 require 直接测试。
 // 需在 texts.js / zipimport.js / app.js 之前加载。
 // ==========================================================================
@@ -609,6 +610,88 @@ function dailyGoalProgress(records, goal, now) {
   };
 }
 
+// ==========================================================================
+// 完成度（统计页：按课程 / 按句）
+// ==========================================================================
+// 单课完成度：
+//   · 整课次数 = 该课全部练习录音条数（与分类页 countMap / N/100 同一口径）
+//   · 达标     = 次数 >= target（与分类页课程格子的 done 标记同一口径）
+//   · 按句     = 只认带 sentenceIndex 的记录（与 sentencePracticeCounts 同一口径），
+//                句数来自带时间轴的歌词；纯文本歌词没有时间轴，不参与按句统计
+// 返回 { lessonId, count, target, done, percent, sentenceTotal, sentencePracticed,
+//        sentencePercent, sentences: [{ text, count }], hasLyrics, lastTime }
+function lessonCompletion(lesson, records, target) {
+  const t = Number.isFinite(Number(target)) && Number(target) > 0 ? Math.floor(Number(target)) : 100;
+  const list = (Array.isArray(records) ? records : []).filter(r => r && typeof r === 'object');
+  const rawLyrics = lesson && typeof lesson.lyrics === 'string' ? lesson.lyrics : '';
+  const hasLyrics = rawLyrics.trim().length > 0;
+  const lyr = hasLyrics ? parseLyrics(rawLyrics) : null;
+  const entries = lyr && lyr.synced && Array.isArray(lyr.entries) ? lyr.entries : [];
+
+  const counts = new Array(entries.length).fill(0);
+  let lastTime = 0;
+  list.forEach(r => {
+    const tm = Number(r.time);
+    if (Number.isFinite(tm) && tm > lastTime) lastTime = tm;
+    const i = r.sentenceIndex;
+    if (Number.isInteger(i) && i >= 0 && i < counts.length) counts[i]++;
+  });
+
+  const sentences = entries.map((e, i) => ({ text: e.text, count: counts[i] }));
+  const sentenceTotal = sentences.length;
+  const sentencePracticed = sentences.filter(s => s.count > 0).length;
+  return {
+    lessonId: lesson && lesson.id,
+    count: list.length,
+    target: t,
+    done: list.length >= t,
+    percent: Math.min(100, Math.round(list.length / t * 100)),
+    sentenceTotal,
+    sentencePracticed,
+    sentencePercent: sentenceTotal > 0 ? Math.round(sentencePracticed / sentenceTotal * 100) : 0,
+    sentences,
+    hasLyrics,
+    lastTime
+  };
+}
+
+// 完成度总览（统计页用）：只统计传入的课程（文件夹筛选后的列表），记录按 lessonId 归到对应课程
+// 课程按册、课号、id 排序（与分类页一致）；返回每课完成度 + 汇总（达标课程数、句子覆盖）
+function completionOverview(lessons, records, target) {
+  const ls = (Array.isArray(lessons) ? lessons : []).filter(l => l && typeof l === 'object');
+  const recs = (Array.isArray(records) ? records : []).filter(r => r && typeof r === 'object');
+  const byLesson = {};
+  recs.forEach(r => {
+    if (r.lessonId === null || r.lessonId === undefined) return;
+    const k = String(r.lessonId);
+    if (!byLesson[k]) byLesson[k] = [];
+    byLesson[k].push(r);
+  });
+
+  const items = ls.map(lesson => {
+    const c = lessonCompletion(lesson, byLesson[String(lesson.id)] || [], target);
+    return Object.assign({ lesson }, c);
+  });
+  items.sort((a, b) =>
+    (Number(a.lesson.book) || 0) - (Number(b.lesson.book) || 0)
+    || (Number(a.lesson.lesson) || 0) - (Number(b.lesson.lesson) || 0)
+    || (Number(a.lesson.id) || 0) - (Number(b.lesson.id) || 0));
+
+  const lessonTotal = items.length;
+  const lessonDone = items.filter(x => x.done).length;
+  const sentenceTotal = items.reduce((s, x) => s + x.sentenceTotal, 0);
+  const sentencePracticed = items.reduce((s, x) => s + x.sentencePracticed, 0);
+  return {
+    items,
+    lessonTotal,
+    lessonDone,
+    sentenceTotal,
+    sentencePracticed,
+    sentencePercent: sentenceTotal > 0 ? Math.round(sentencePracticed / sentenceTotal * 100) : 0,
+    sentenceLessons: items.filter(x => x.sentenceTotal > 0).length
+  };
+}
+
 // Node 测试入口（浏览器里 module 不存在，整段跳过）
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -625,6 +708,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ZIP_AUDIO_EXT, ZIP_TEXT_EXT, ZIP_MIME,
     hasPlayableAudio, zipExt, zipBase, zipDir, classifyZipPaths, planZipImport,
     validateBackup, dayKey, computeStats,
-    normalizeDailyGoal, dailyGoalProgress
+    normalizeDailyGoal, dailyGoalProgress,
+    lessonCompletion, completionOverview
   };
 }

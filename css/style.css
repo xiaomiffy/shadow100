@@ -428,6 +428,48 @@ select:focus-visible,
 .strip .cell.hit { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
 .strip .cell.today { box-shadow: 0 0 0 2px var(--link) inset; }
 
+/* 完成度（按课程 / 按句；口径同分类页 N/100 与逐句练习次数） */
+.comp-box .comp-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.comp-box .comp-head .lbl { margin-bottom: 10px; }
+.comp-streak { font-size: 12px; color: var(--accent-text); font-weight: 600; white-space: nowrap; }
+.comp-sum { display: flex; flex-direction: column; gap: 10px; }
+.comp-sum-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 12.5px; color: var(--text-dim); margin-bottom: 5px; }
+.comp-sum-top b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
+.comp-bar { height: 7px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.comp-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width .25s ease; }
+.comp-fill.blue { background: var(--link); }
+.comp-fill.green { background: var(--green); }
+.comp-hint { font-size: 11.5px; line-height: 1.5; color: var(--text-faint); }
+.comp-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.comp-empty { font-size: 12.5px; color: var(--text-faint); padding: 6px 0 2px; line-height: 1.6; }
+.comp-item { border: 1px solid var(--border-soft); border-radius: var(--radius-s); background: var(--surface); overflow: hidden; }
+.comp-item.done { border-color: var(--green); }
+.comp-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; cursor: pointer; }
+.comp-row:active { background: var(--surface-2); }
+.comp-num { flex-shrink: 0; width: 42px; font-size: 13px; font-weight: 700; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.comp-main { flex: 1; min-width: 0; }
+.comp-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.comp-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--green); color: var(--surface); font-size: 10.5px; font-weight: 700; vertical-align: 1px; }
+.comp-sub { font-size: 11.5px; color: var(--text-dim); margin: 2px 0 6px; }
+.comp-sub b { color: var(--text); font-variant-numeric: tabular-nums; }
+.comp-row .comp-bar { height: 5px; }
+.comp-item.done .comp-row .comp-fill { background: var(--green); }
+.comp-arrow { flex-shrink: 0; color: var(--text-faint); font-size: 12px; transition: transform .15s ease; }
+.comp-item.open .comp-arrow { transform: rotate(180deg); }
+.comp-detail { padding: 0 12px 10px; border-top: 1px solid var(--border-soft); }
+.comp-sents { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; }
+.comp-sent { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; color: var(--text-dim); padding: 3px 0; }
+.comp-sent.hit { color: var(--text); }
+.cs-idx { flex-shrink: 0; width: 18px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.comp-sent.hit .cs-idx { color: var(--green); font-weight: 700; }
+.cs-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cs-cnt { flex-shrink: 0; font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.comp-sent.hit .cs-cnt { color: var(--green); font-weight: 600; }
+.comp-nolyrics { font-size: 12px; line-height: 1.6; color: var(--text-faint); padding: 8px 0; }
+.comp-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; }
+.comp-last { font-size: 11.5px; color: var(--text-faint); }
+.comp-go { flex-shrink: 0; height: 32px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--accent-text); background: var(--accent); color: var(--accent-ink); font-size: 12.5px; font-weight: 700; cursor: pointer; }
+
 /* ==========================================================================
    分类页：课程网格
    ========================================================================== */
