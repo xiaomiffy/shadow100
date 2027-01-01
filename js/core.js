@@ -772,6 +772,14 @@ function dayKey(ts) {
   return d.getTime();
 }
 
+// 前一个本地日历日的零点：不能固定减 86400000ms，夏令时切换日只有 23/25 小时
+function prevDayKey(key) {
+  const d = new Date(key);
+  d.setDate(d.getDate() - 1);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
 // 连续天数口径：今天练过从今天数；今天还没练则从昨天往前数（不断链）
 function computeStats(records, now) {
   const dayMap = {};
@@ -785,7 +793,7 @@ function computeStats(records, now) {
   const totalDays = days.length;
 
   const todayKey = dayKey(now);
-  const yesterdayKey = todayKey - 86400000;
+  const yesterdayKey = prevDayKey(todayKey);
   let streak = 0;
   if (days.length > 0) {
     let cursor;
@@ -794,13 +802,13 @@ function computeStats(records, now) {
     else cursor = null;
     while (cursor !== null && dayMap[cursor]) {
       streak++;
-      cursor -= 86400000;
+      cursor = prevDayKey(cursor);
     }
   }
 
   let best = 0, run = 0, prev = null;
   days.forEach(d => {
-    if (prev !== null && d - prev === 86400000) run++;
+    if (prev !== null && prevDayKey(d) === prev) run++;
     else run = 1;
     if (run > best) best = run;
     prev = d;
@@ -977,7 +985,7 @@ if (typeof module !== 'undefined' && module.exports) {
     stripTypeWords, normKey, buildLessonLookup, matchLessonForFile, planTextImport,
     ZIP_AUDIO_EXT, ZIP_TEXT_EXT, ZIP_MIME,
     hasPlayableAudio, zipExt, zipBase, zipDir, classifyZipPaths, planAudioImport, planZipImport,
-    validateBackup, dayKey, computeStats,
+    validateBackup, dayKey, prevDayKey, computeStats,
     normalizeDailyGoal, dailyGoalProgress,
     lessonCompletion, completionOverview,
     mediaKeyTargetIndex

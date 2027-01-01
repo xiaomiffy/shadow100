@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { dayKey, computeStats } = require('../js/core.js');
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
+const { dayKey, prevDayKey, computeStats } = require('../js/core.js');
 
 // 用本地时间构造，避免时区差异
 const at = (y, m, d, h = 10) => new Date(y, m - 1, d, h).getTime();
@@ -81,4 +83,45 @@ test('同一天多次记录只算一天', () => {
   assert.equal(s.totalDays, 1);
   assert.equal(s.streak, 1);
   assert.equal(s.today.count, 3);
+});
+
+test('prevDayKey 返回前一个本地日历日零点', () => {
+  const k = dayKey(at(2026, 12, 31));
+  assert.equal(prevDayKey(k), dayKey(at(2026, 12, 30)));
+});
+
+test('夏令时切换日（23/25 小时）连续天数不断链', () => {
+  // 用子进程设置 TZ=America/New_York 模拟夏令时切换（23/25 小时日）
+  const corePath = path.resolve(__dirname, '../js/core.js');
+  const code = `
+    const { computeStats, dayKey } = require(${JSON.stringify(corePath)});
+    const at = (y, m, d, h = 10) => new Date(y, m - 1, d, h).getTime();
+    const spring = [at(2026, 3, 7), at(2026, 3, 8), at(2026, 3, 9)];
+    const fall = [at(2026, 10, 31), at(2026, 11, 1), at(2026, 11, 2)];
+    const out = {};
+    for (const [label, recs, now, nowNext] of [
+      ['spring', spring, at(2026, 3, 9, 23), at(2026, 3, 10, 10)],
+      ['fall', fall, at(2026, 11, 2, 23), at(2026, 11, 3, 10)]
+    ]) {
+      const data = recs.map(t => ({ time: t, duration: 10 }));
+      const s = computeStats(data, now);
+      const s2 = computeStats(data, nowNext);
+      out[label] = {
+        streak: s.streak, best: s.best, streakNext: s2.streak,
+        diff: dayKey(recs[2]) - dayKey(recs[1])
+      };
+    }
+    console.log(JSON.stringify(out));
+  `;
+  const out = JSON.parse(execFileSync(process.execPath, ['-e', code], {
+    env: { ...process.env, TZ: 'America/New_York' }, encoding: 'utf8'
+  }));
+  assert.equal(out.spring.diff, 23 * 3600000, '3/8→3/9 春令时切换只有 23 小时');
+  assert.equal(out.fall.diff, 25 * 3600000, '11/1→11/2 秋令时切换有 25 小时');
+  assert.equal(out.spring.streak, 3, '春令时切换日连续天数不应断链');
+  assert.equal(out.spring.best, 3);
+  assert.equal(out.spring.streakNext, 3, '今天没练时也应从昨天正确往前数');
+  assert.equal(out.fall.streak, 3, '秋令时切换日连续天数不应断链');
+  assert.equal(out.fall.best, 3);
+  assert.equal(out.fall.streakNext, 3);
 });
