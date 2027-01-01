@@ -5,6 +5,7 @@ import com.getcapacitor.BridgeActivity;
 import com.shadow.english.plugins.FolderPicker;
 import com.shadow.english.plugins.MediaKeys;
 import com.shadow.english.plugins.NativeUtils;
+import com.shadow.english.plugins.AiScore;
 
 public class MainActivity extends BridgeActivity {
 
@@ -13,6 +14,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FolderPicker.class);
         registerPlugin(NativeUtils.class);
         registerPlugin(MediaKeys.class);
+        registerPlugin(AiScore.class);
         super.onCreate(savedInstanceState);
         android.webkit.WebView.setWebContentsDebuggingEnabled(false);
         if (getBridge() != null) {

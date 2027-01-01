@@ -5,7 +5,7 @@
 
 const TARGET = 100;
 const DEFAULT_CATEGORY = '新概念英语';
-const APP_VERSION = '3.32-offline.4'; // 每次发新版就改这一处，首页底部会自动显示
+const APP_VERSION = '3.32-offline.5'; // 每次发新版就改这一处，首页底部会自动显示
 
 let currentCategory = null;
 let currentLesson = null;
@@ -1948,6 +1948,18 @@ async function renderPractice() {
       ? `<button type="button" id="speech-sum-${rec.id}" class="rec-speech-sum" aria-expanded="false" onclick="toggleSpeechDetail(${rec.id})">${speechSum}</button>`
         + `<div id="speech-detail-${rec.id}" class="rec-speech-detail hidden"${needPeaks ? ' data-need-peaks="1"' : ''}>${speechDet}</div>`
       : '';
+    // AI 发音评分（第 18 项，本地离线）：只有逐句录音、且歌词里有对应句子时才显示
+    let aiHtml = '';
+    const aiText = (hasBlob && typeof sentenceTextForRecord === 'function') ? sentenceTextForRecord(rec) : '';
+    if (aiText) {
+      if (rec.ai && Number.isFinite(Number(rec.ai.score))) {
+        const band = (typeof ShadowAiScore !== 'undefined') ? ShadowAiScore.aiScoreBand(Number(rec.ai.score)) : 'mid';
+        aiHtml = `<button type="button" id="ai-sum-${rec.id}" class="rec-ai-sum ai-band-${band}" aria-expanded="false" onclick="toggleAiDetail(${rec.id})">🗣 AI 发音 ${Math.round(Number(rec.ai.score))} 分</button>`
+          + `<div id="ai-detail-${rec.id}" class="rec-ai-detail hidden">${aiDetailHtml(rec.ai)}</div>`;
+      } else {
+        aiHtml = `<button type="button" id="ai-btn-${rec.id}" class="rec-ai-sum rec-ai-btn" onclick="scoreRecordAi(${rec.id})">✨ AI 发音评分</button>`;
+      }
+    }
     div.innerHTML = `
       <div class="info">
         <div>${titleHtml}${trimmed ? ' <span class="rec-trim-tag" title="回放时自动跳过首尾静音">已去静音</span>' : ''}</div>
@@ -1962,6 +1974,7 @@ async function renderPractice() {
         ` : `<span class="exported-tag">已导出</span>`}
         <button title="删除这一条" onclick="delRecord(${rec.id})">🗑</button>
       </div>
+      ${aiHtml ? `<div class="rec-ai-wrap">${aiHtml}</div>` : ''}
     `;
     return div;
   };
@@ -2159,6 +2172,353 @@ async function toggleSpeechDetail(id) {
   }
   det.classList.remove('hidden');
   if (sum) sum.setAttribute('aria-expanded', 'true');
+}
+
+// ========== 本地 AI 发音评分（第 18 项，离线） ==========
+// 模型包由用户在设置页从本地导入（原生插件 AiScore 解压校验）；音频在手机上解码、重采样到 16kHz、
+// 归一化后交给原生 ONNX Runtime 推理，返回逐帧音素概率；GOP 和分数聚合在 ai-score.js 里算。
+// 不联网、不上传；结果存进录音记录 rec.ai（只存分数与音素，不存音频副本）。
+let aiDictPromise = null;
+let aiInvCache = null;
+let aiImporting = false;
+const AI_LOW_THRESHOLD = 0.8;
+
+function getAiPlugin() {
+  try {
+    const cap = window.Capacitor;
+    const plug = cap && cap.Plugins && cap.Plugins.AiScore;
+    return plug || null;
+  } catch (e) { return null; }
+}
+
+function loadAiDictionary() {
+  const S = window.ShadowAiScore;
+  if (!S) return Promise.reject(new Error('评分模块未加载'));
+  if (window.SHADOW_AI_DICT && window.SHADOW_AI_DICT.length) {
+    S.aiSetDictionary(window.SHADOW_AI_DICT);
+    return Promise.resolve();
+  }
+  if (aiDictPromise) return aiDictPromise;
+  aiDictPromise = new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = './js/ai-dict.js';
+    sc.onload = () => {
+      try { S.aiSetDictionary(window.SHADOW_AI_DICT); resolve(); }
+      catch (e) { aiDictPromise = null; reject(e); }
+    };
+    sc.onerror = () => { aiDictPromise = null; reject(new Error('本地发音词典加载失败')); };
+    document.head.appendChild(sc);
+  });
+  return aiDictPromise;
+}
+
+function getAiInventory() {
+  if (!aiInvCache) aiInvCache = window.ShadowAiScore.aiCreateInventory(window.SHADOW_AI_MODEL.vocab);
+  return aiInvCache;
+}
+
+async function readAiModelStatus() {
+  const plugin = getAiPlugin();
+  if (!plugin) return { hasPlugin: false, installed: false, compatible: false, runtimeAvailable: false };
+  let raw = null;
+  try { raw = await plugin.getStatus(); }
+  catch (e) { return { hasPlugin: true, error: (e && e.message) ? e.message : String(e), installed: false, compatible: false, runtimeAvailable: false }; }
+  const meta = window.SHADOW_AI_MODEL || {};
+  const installed = !!(raw && raw.installed);
+  const compatible = installed && raw.modelSha256 === meta.modelSha256 && raw.vocabSha256 === meta.vocabSha256;
+  return {
+    hasPlugin: true, installed, compatible,
+    runtimeAvailable: !!(raw && raw.runtimeAvailable),
+    importing: !!(raw && raw.importing),
+    progress: raw ? (raw.progress | 0) : 0,
+    phase: (raw && raw.phase) || '',
+    sizeBytes: (raw && raw.sizeBytes) || 0,
+    sessionLoaded: !!(raw && raw.sessionLoaded),
+    raw
+  };
+}
+
+async function syncAiDiagnostics() {
+  const el = document.getElementById('ai-model-diag');
+  if (!el) return;
+  const plugin = getAiPlugin();
+  if (!plugin || !plugin.getDiagnostics) { el.textContent = ''; return; }
+  try {
+    const d = await plugin.getDiagnostics();
+    const parts = [];
+    if (Number.isFinite(Number(d.totalPssKb))) parts.push(`当前内存 ${Math.round(Number(d.totalPssKb) / 1024)} MB`);
+    if (Number.isFinite(Number(d.availMemMb))) parts.push(`系统可用 ${Math.round(Number(d.availMemMb))} MB`);
+    if (d.sessionLoaded) parts.push(`模型已加载${d.lastLoadMs ? `（${Math.round(Number(d.lastLoadMs))}ms）` : ''}`);
+    else parts.push('模型未加载（第一次评分时加载）');
+    el.textContent = '本地推理状态：' + parts.join(' · ');
+  } catch (e) { el.textContent = ''; }
+}
+
+async function syncAiSettingsUI() {
+  const statusEl = document.getElementById('ai-model-status');
+  const importBtn = document.getElementById('btn-ai-import');
+  const delBtn = document.getElementById('btn-ai-delete');
+  const diag = document.getElementById('ai-model-diag');
+  if (!statusEl) return;
+  const st = await readAiModelStatus();
+  if (!st.hasPlugin) {
+    statusEl.textContent = '仅 Android 可用';
+    statusEl.classList.remove('on');
+    if (importBtn) importBtn.disabled = true;
+    if (delBtn) delBtn.style.display = 'none';
+    if (diag) diag.textContent = '';
+    return;
+  }
+  if (importBtn) importBtn.disabled = false;
+  if (st.importing) {
+    statusEl.textContent = `导入中 ${st.progress}%`;
+    statusEl.classList.remove('on');
+    if (delBtn) delBtn.style.display = 'none';
+    if (diag) diag.textContent = '';
+    return;
+  }
+  if (st.installed && st.compatible) {
+    statusEl.textContent = `已安装 · ${Math.round(st.sizeBytes / 1048576)} MB`;
+    statusEl.classList.add('on');
+    if (importBtn) importBtn.textContent = '📦 重新导入模型包（.zip）';
+    if (delBtn) delBtn.style.display = 'block';
+    syncAiDiagnostics();
+  } else if (st.installed && !st.compatible) {
+    statusEl.textContent = '版本不匹配，请重新导入';
+    statusEl.classList.remove('on');
+    if (importBtn) importBtn.textContent = '📦 重新导入模型包（.zip）';
+    if (delBtn) delBtn.style.display = 'block';
+    if (diag) diag.textContent = '';
+  } else {
+    statusEl.textContent = st.error ? '检测失败' : '未安装';
+    statusEl.classList.remove('on');
+    if (importBtn) importBtn.textContent = '📦 导入模型包（.zip）';
+    if (delBtn) delBtn.style.display = 'none';
+    if (diag) diag.textContent = st.error ? String(st.error) : '';
+  }
+}
+
+async function importAiModel() {
+  const plugin = getAiPlugin();
+  if (!plugin) { alert('AI 发音评分仅 Android 版支持'); return; }
+  if (aiImporting) return;
+  aiImporting = true;
+  const statusEl = document.getElementById('ai-model-status');
+  let poll = null;
+  try {
+    if (statusEl) { statusEl.textContent = '请选择模型包 .zip…'; statusEl.classList.remove('on'); }
+    poll = setInterval(async () => {
+      try {
+        const st = await plugin.getStatus();
+        if (st && st.importing && statusEl) statusEl.textContent = `导入中 ${st.progress | 0}%`;
+      } catch (e) {}
+    }, 400);
+    const res = await plugin.importModel();
+    clearInterval(poll); poll = null;
+    if (!(res && res.cancelled)) alert('模型包导入成功，可以开始 AI 发音评分了');
+  } catch (e) {
+    if (poll) clearInterval(poll);
+    alert('模型包导入失败：' + ((e && e.message) ? e.message : e));
+  } finally {
+    if (poll) clearInterval(poll);
+    aiImporting = false;
+    await syncAiSettingsUI();
+  }
+}
+
+async function deleteAiModel() {
+  const plugin = getAiPlugin();
+  if (!plugin) return;
+  if (!confirm('删除本地 AI 模型包？\n删除后需要重新导入才能继续评分；已经生成的评分结果会保留。')) return;
+  try {
+    await plugin.deleteModel();
+    alert('已删除模型包');
+  } catch (e) {
+    alert('删除失败：' + ((e && e.message) ? e.message : e));
+  }
+  await syncAiSettingsUI();
+}
+
+function sentenceTextForRecord(rec) {
+  if (!rec || !Number.isInteger(rec.sentenceIndex)) return '';
+  const lyr = (typeof getLessonLyrics === 'function') ? getLessonLyrics() : null;
+  const entries = (lyr && lyr.synced && Array.isArray(lyr.entries)) ? lyr.entries : [];
+  const e = entries[rec.sentenceIndex];
+  const text = (typeof e === 'string') ? e : (e && typeof e.text === 'string' ? e.text : '');
+  return text && text.trim() ? text : '';
+}
+
+function aiWordChipHtml(w) {
+  const esc = escHtml;
+  if (!w || w.score === null || !Number.isFinite(Number(w.score))) {
+    return `<span class="ai-word ai-band-none">${esc(w ? w.text : '')} <i>未收录</i></span>`;
+  }
+  const band = ShadowAiScore.aiScoreBand(Number(w.score));
+  return `<span class="ai-word ai-band-${band}">${esc(w.text)} <b>${Math.round(Number(w.score))}</b></span>`;
+}
+
+function aiLowText(low) {
+  const esc = escHtml;
+  const pct = Math.round(low.probability * 100);
+  if (low.alternative === ShadowAiScore.DELETED || low.alternative == null) {
+    return `${esc(low.word)} 的 /${esc(low.phoneme)}/ 没发出来（约 ${pct}%）`;
+  }
+  if (low.alternative === ShadowAiScore.OTHER) {
+    return `${esc(low.word)} 的 /${esc(low.phoneme)}/ 听不清（约 ${pct}%）`;
+  }
+  return `${esc(low.word)} 的 /${esc(low.phoneme)}/ 约 ${pct}%，听起来像 /${esc(low.alternative)}/`;
+}
+
+function aiDetailHtml(ai) {
+  const esc = escHtml;
+  const words = Array.isArray(ai.words) ? ai.words : [];
+  const low = ShadowAiScore.aiLowPhonemes(ai, AI_LOW_THRESHOLD, 4);
+  const wordsHtml = words.length
+    ? `<div class="ai-words">${words.map(aiWordChipHtml).join('')}</div>`
+    : '';
+  const lowHtml = low.length
+    ? `<div class="ai-low">可留意：${low.map(aiLowText).join('；')}</div>`
+    : '<div class="ai-low ai-low-ok">各音素都在线，没有明显偏低的音素</div>';
+  const meta = [];
+  if (Number.isFinite(Number(ai.inferMs))) meta.push(`本地推理 ${Math.round(Number(ai.inferMs))}ms`);
+  if (Number(ai.loadMs) > 0) meta.push(`首次加载模型 ${Math.round(Number(ai.loadMs))}ms`);
+  meta.push('0.8 以下才提示，仅供参考');
+  return wordsHtml + lowHtml + `<div class="ai-meta">${esc(meta.join(' · '))}</div>`;
+}
+
+function toggleAiDetail(id) {
+  const det = document.getElementById(`ai-detail-${id}`);
+  const sum = document.getElementById(`ai-sum-${id}`);
+  if (!det) return;
+  const show = det.classList.contains('hidden');
+  det.classList.toggle('hidden', !show);
+  if (sum) sum.setAttribute('aria-expanded', String(show));
+}
+
+async function openAiDetail(id) {
+  const det = document.getElementById(`ai-detail-${id}`);
+  const sum = document.getElementById(`ai-sum-${id}`);
+  if (!det) return;
+  det.classList.remove('hidden');
+  if (sum) sum.setAttribute('aria-expanded', 'true');
+  try { det.scrollIntoView({ block: 'center' }); } catch (e) {}
+}
+
+function restoreAiBtn(id) {
+  const btn = document.getElementById(`ai-btn-${id}`);
+  if (btn) { btn.disabled = false; btn.textContent = '✨ AI 发音评分'; }
+}
+
+async function decodeRecordingTo16k(blob) {
+  const ab = await blob.arrayBuffer();
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('当前环境不支持音频解码');
+  let ctx = null, decoded = null;
+  try {
+    ctx = new AC({ sampleRate: 16000 });
+    decoded = await ctx.decodeAudioData(ab.slice(0));
+  } catch (e) {
+    if (ctx) { try { ctx.close(); } catch (_) {} }
+    ctx = null;
+  }
+  if (!decoded) {
+    try {
+      ctx = new AC();
+      decoded = await ctx.decodeAudioData(ab.slice(0));
+    } catch (e2) {
+      if (ctx) { try { ctx.close(); } catch (_) {} }
+      throw new Error('无法解码这条录音');
+    }
+  }
+  const rate = decoded.sampleRate;
+  const channels = [];
+  for (let c = 0; c < decoded.numberOfChannels; c++) channels.push(decoded.getChannelData(c));
+  try { ctx.close(); } catch (e) {}
+  const mono = ShadowAiScore.aiMixAndResample(channels, rate, 16000);
+  return ShadowAiScore.aiNormalizeLoudness(mono);
+}
+
+async function computeAiScore(rec, text, plugin) {
+  await loadAiDictionary();
+  const S = ShadowAiScore;
+  const tokens = S.aiTokenize(text);
+  if (!tokens.length) throw new Error('这句话里没有可评分的英文单词');
+  if (tokens.length > 60) throw new Error('这句话太长（超过 60 个词），暂不支持单句评分');
+  const mono = await decodeRecordingTo16k(rec.blob);
+  if (mono.length < 3200) throw new Error('录音太短（至少 0.2 秒）');
+  if (mono.length > 16000 * 60) throw new Error('单条录音超过 60 秒，暂不支持评分');
+  const pcmB64 = S.aiPcmToBase64(mono);
+  const resp = await plugin.score({ pcmBase64: pcmB64 });
+  if (!resp || !resp.logProbs) throw new Error('本地推理没有返回结果');
+  const V = resp.vocab | 0, T = resp.frames | 0;
+  if (V !== Object.keys(window.SHADOW_AI_MODEL.vocab).length || T <= 0) throw new Error('模型输出维度异常');
+  const lp = S.aiBase64ToFloat32(resp.logProbs);
+  if (lp.length !== T * V) throw new Error('模型输出长度异常');
+  const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  const raw = S.aiAnalyse(tokens, lp, T, V, window.SHADOW_AI_MODEL.vocab, getAiInventory());
+  const jsMs = Math.round(((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0);
+  if (!raw || !raw.words.some(w => w.score !== null)) throw new Error('这段录音没检测到可评分的语音');
+  const words = raw.words.map(w => ({
+    text: w.text,
+    score: (w.score === null) ? null : Math.round(w.score * 10) / 10,
+    phonemes: w.phonemes.map(p => ({
+      phoneme: p.phoneme,
+      probability: Math.round(p.probability * 1000) / 1000,
+      gop: Math.round(p.gop * 1000) / 1000,
+      alternative: p.alternative
+    }))
+  }));
+  return {
+    v: 1,
+    score: Math.round(raw.sentenceScore * 10) / 10,
+    phoneMean: Math.round(raw.phoneMean * 10) / 10,
+    words,
+    inferMs: Number(resp.inferMs) || 0,
+    loadMs: Number(resp.loadMs) || 0,
+    elapsedMs: Number(resp.elapsedMs) || 0,
+    jsMs,
+    time: Date.now()
+  };
+}
+
+async function scoreRecordAi(id) {
+  const rec = recordById.get(id);
+  if (!rec || !(rec.blob instanceof Blob)) return;
+  const btn = document.getElementById(`ai-btn-${id}`);
+  if (btn && btn.disabled) return;
+  const text = sentenceTextForRecord(rec);
+  if (!text) { alert('这一条没有对应的句子文本，无法评分'); return; }
+  const plugin = getAiPlugin();
+  if (!plugin) { alert('AI 发音评分仅 Android 版支持'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ AI 评分中…'; }
+  try {
+    const st = await readAiModelStatus();
+    if (!st.installed) {
+      alert('还没有安装 AI 模型包。\n请先到「设置 → AI 发音评分」导入模型包（约 339MB，完全离线）。');
+      restoreAiBtn(id); return;
+    }
+    if (!st.compatible) {
+      alert('AI 模型包版本不匹配，请到「设置 → AI 发音评分」重新导入。');
+      restoreAiBtn(id); return;
+    }
+    if (!st.runtimeAvailable) {
+      alert('当前设备不支持本地 AI 推理（缺少对应 CPU 架构的运行库）。');
+      restoreAiBtn(id); return;
+    }
+    const result = await computeAiScore(rec, text, plugin);
+    const updated = Object.assign({}, rec, { ai: result });
+    await putRecord(updated);
+    recordById.set(id, updated);
+    await renderPractice();
+    if (!document.getElementById(`ai-detail-${id}`)) {
+      showAllRecords = true;
+      await renderPractice();
+    }
+    await openAiDetail(id);
+  } catch (e) {
+    alert('AI 评分失败：' + ((e && e.message) ? e.message : e));
+    restoreAiBtn(id);
+  }
 }
 
 // ========== 录音 / 回放波形 ==========

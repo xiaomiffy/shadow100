@@ -367,6 +367,17 @@
         </div>
         <div class="goal-hint">开启后，新录的录音回放、交替播放、跟读自己的录音时自动跳过开头和结尾的空白（只裁头尾，不动句中停顿）。录音文件本身不改动，旧录音照旧整段播放。</div>
 
+        <div class="section-label" style="margin-top:24px">AI 发音评分（本地离线）</div>
+        <div class="settings-list">
+          <div class="settings-row"><span>AI 模型包</span><span id="ai-model-status" class="val">检测中…</span></div>
+        </div>
+        <div class="ai-model-box">
+          <button id="btn-ai-import" class="btn-big" type="button" onclick="importAiModel()">📦 导入模型包（.zip）</button>
+          <button id="btn-ai-delete" class="btn-ghost" type="button" onclick="deleteAiModel()" style="display:none">🗑 删除模型包</button>
+        </div>
+        <div id="ai-model-hint" class="goal-hint">先下载「Shadow100-AI模型包-1.0.zip」（约 339MB）放到手机，再点上面导入。模型包不进安装包，App 全程不联网；评分在手机本地计算，仅供练习参考，不会上传录音。</div>
+        <div id="ai-model-diag" class="goal-hint"></div>
+
         <div class="section-label" style="margin-top:24px">每日学习目标</div>
         <div class="goal-form">
           <div class="goal-form-row">
@@ -459,6 +470,8 @@
   <script src="./js/core.js"></script>
   <script src="./js/texts.js"></script>
   <script src="./js/zipimport.js"></script>
+  <script src="./js/ai-score.js"></script>
+  <script src="./js/ai-model-data.js"></script>
   <script src="./js/app.js"></script>
 </body>
 </html>
