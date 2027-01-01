@@ -314,3 +314,42 @@ async function getStats() {
 
   return { categories, lessons, records, countMap };
 }
+
+// 流式备份/导出专用：逐条游标读取元数据，剔除课程音频二进制，
+// 避免 getAll() 一次性把所有课程音频和录音读进内存。
+async function getBackupMetadata() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['categories', 'lessons'], 'readonly');
+    const out = { categories: [], lessons: [] };
+    const scan = (storeName, key, strip) => {
+      const req = tx.objectStore(storeName).openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) return;
+        const item = { ...cur.value };
+        strip.forEach(k => { delete item[k]; });
+        out[key].push(item);
+        cur.continue();
+      };
+    };
+    scan('categories', 'categories', []);
+    scan('lessons', 'lessons', ['audioBlob']);
+    tx.oncomplete = () => { db.close(); resolve(out); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('读取失败')); };
+  });
+}
+
+// 按自增主键分页读取录音（每批 limit 条），批与批之间可安全 await 写文件，
+// 内存峰值只与单批大小有关，与录音总数无关。
+async function getRecordsPage(afterId, limit) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('records', 'readonly');
+    const range = (afterId == null) ? null : IDBKeyRange.lowerBound(afterId, true);
+    const req = tx.objectStore('records').getAll(range, limit);
+    req.onsuccess = () => { resolve(req.result); db.close(); };
+    req.onerror = () => { reject(req.error); db.close(); };
+  });
+}

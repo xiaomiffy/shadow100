@@ -3273,38 +3273,80 @@ function setupBackup() {
   };
 }
 
+// ========== 流式 ZIP 导出（低内存） ==========
+// 旧实现把所有录音 Blob 和整份 zip 一次性塞进 JSZip.generateAsync({type:'blob'})，
+// 录音多时内存峰值≈全部录音体积 + 压缩缓冲，中低端机容易 OOM。
+// 现改为逐条从 IndexedDB 分页读取、按 256KB 分块流式写入输出：
+// 原生端 saveBegin/saveChunk/saveEnd 分块落盘，浏览器端收集块后触发下载。
+async function streamZipExport(filename, writeFn) {
+  const nat = getNativeUtils();
+  const Z = window.ShadowZipStream;
+  if (!Z) throw new Error('流式打包模块未加载');
+  if (nat) {
+    await nat.saveBegin({ filename, mimeType: 'application/zip' });
+    const writer = Z.createZipStreamWriter(async u8 => {
+      await nat.saveChunk({ base64: Z.bytesToBase64(u8) });
+    });
+    try {
+      await writeFn(writer);
+      await writer.finish();
+      const done = await nat.saveEnd();
+      return { path: done && done.path, native: true };
+    } catch (e) {
+      try { await nat.saveAbort(); } catch (_) {}
+      throw e;
+    }
+  }
+  const parts = [];
+  const writer = Z.createZipStreamWriter(u8 => { parts.push(new Uint8Array(u8)); });
+  await writeFn(writer);
+  await writer.finish();
+  const blob = new Blob(parts, { type: 'application/zip' });
+  const a = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+  return { path: null, native: false };
+}
+
 async function exportBackup() {
   if (!confirm('把全部分类、课程和录音打包成一个 zip 文件？\n（录音多的话需要一点时间）\n\n注意：课程的语音文件不包含在备份里（体积太大）。换机后请用「一键导入压缩包」重新导入语音，同名的会自动补回；歌词、生词、录音和统计都会随备份恢复。')) return;
   try {
-    const { categories, lessons, records } = await getStats();
-    if (!lessons.length && !records.length) { alert('还没有任何数据可备份'); return; }
+    const { categories, lessons } = await getBackupMetadata();
+    const first = await getRecordsPage(null, 1);
+    if (!categories.length && !lessons.length && !first.length) { alert('还没有任何数据可备份'); return; }
 
-    const zip = new JSZip();
-    // 课程语音是二进制数据，不能写进 JSON（以前会变成无意义的空对象），这里明确去掉
-    const lessonsOut = lessons.map(l => { const c = { ...l }; delete c.audioBlob; return c; });
-    const data = { version: 1, exportTime: Date.now(), categories, lessons: lessonsOut, records: [] };
-
+    const data = { version: 1, exportTime: Date.now(), categories, lessons, records: [] };
     let n = 0;
-    for (const rec of records) {
-      const item = { ...rec };
-      if (item.blob instanceof Blob) {
-        const ext = (item.blob.type.split('/')[1] || 'webm').split(';')[0];
-        const fname = `rec_${item.id}.${ext}`;
-        zip.file('records/' + fname, item.blob);
-        item.blobFile = fname;
-        delete item.blob;  // blob不能JSON序列化
-        n++;
-      }
-      data.records.push(item);
-    }
-    zip.file('backup.json', JSON.stringify(data));
-
-    const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
     const d = new Date();
     const pad = x => String(x).padStart(2, '0');
     const fname = `影子100备份_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}.zip`;
-    const path = await nativeSaveBlob(blob, fname, 'application/zip');
-    alert(`备份完成：${categories.length} 个分类、${lessons.length} 个课程、${n} 条录音` + (path ? `\n已保存到：${path}` : '') + '\n（课程语音不在备份里，换机后用「一键导入压缩包」重新导入即可）');
+    const res = await streamZipExport(fname, async writer => {
+      const PAGE = 4;
+      let afterId = null;
+      while (true) {
+        const batch = await getRecordsPage(afterId, PAGE);
+        if (!batch.length) break;
+        for (const rec of batch) {
+          const item = { ...rec };
+          if (item.blob instanceof Blob) {
+            const ext = (item.blob.type.split('/')[1] || 'webm').split(';')[0];
+            const bf = `rec_${item.id}.${ext}`;
+            await writer.addBlob('records/' + bf, item.blob);
+            item.blobFile = bf;
+            delete item.blob;  // blob不能JSON序列化
+            n++;
+          }
+          data.records.push(item);
+        }
+        afterId = batch[batch.length - 1].id;
+        if (batch.length < PAGE) break;
+      }
+      await writer.addText('backup.json', JSON.stringify(data));
+    });
+    alert(`备份完成：${categories.length} 个分类、${lessons.length} 个课程、${n} 条录音` + (res.path ? `\n已保存到：${res.path}` : '') + '\n（课程语音不在备份里，换机后用「一键导入压缩包」重新导入即可）');
   } catch (e) {
     alert('备份失败: ' + e.message);
   }
@@ -3318,16 +3360,25 @@ function importBackup() {
 // 把所有练习录音打包导出成音频文件，然后清掉App内的音频数据（最占空间的部分），
 // 只保留 attempt/time/duration 等信息，所以统计页的坚持天数/连续天数/累计时长完全不变。
 async function exportRecordingsAndFree() {
-  const { lessons, records } = await getStats();
-  const withBlob = records.filter(r => r.blob instanceof Blob);
+  const PAGE = 4;
+  // 先分页统计条数，不在内存里保留全部录音对象
+  let total = 0;
+  let scanId = null;
+  while (true) {
+    const batch = await getRecordsPage(scanId, PAGE);
+    if (!batch.length) break;
+    for (const r of batch) if (r.blob instanceof Blob) total++;
+    scanId = batch[batch.length - 1].id;
+    if (batch.length < PAGE) break;
+  }
 
-  if (!withBlob.length) {
+  if (!total) {
     alert('没有可导出的录音文件（可能已经导出过，或者还没有录音）');
     return;
   }
 
   if (!confirm(
-    `共 ${withBlob.length} 条练习录音含有音频文件。\n` +
+    `共 ${total} 条练习录音含有音频文件。\n` +
     `将导出为音频文件保存到手机，并从App内删除这些音频数据以释放空间。\n` +
     `练习次数、时长、打卡天数等统计记录不会受影响，仍然完整保留。\n\n确定继续？`
   )) return;
@@ -3340,32 +3391,42 @@ async function exportRecordingsAndFree() {
   if (btn) { btn.disabled = true; btn.textContent = '导出中…'; }
 
   try {
-    const zip = new JSZip();
+    const { lessons } = await getBackupMetadata();
     const lessonMap = {};
     lessons.forEach(l => { lessonMap[l.id] = l; });
     const pad = x => String(x).padStart(2, '0');
-
-    withBlob.forEach(rec => {
-      const lesson = lessonMap[rec.lessonId];
-      const lessonName = lesson ? (lesson.title || `第${lesson.lesson}课`) : `课程${rec.lessonId}`;
-      const safeName = lessonName.replace(/[\\/:*?"<>|]/g, '_');
-      const d = new Date(rec.time);
-      const ext = ((rec.blob.type || '').split('/')[1] || 'webm').split(';')[0];
-      const fname = `第${rec.attempt}次_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.${ext}`;
-      zip.file(`${safeName}/${fname}`, rec.blob);
-    });
-
-    const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
     const d = new Date();
     const zipName = `影子100录音导出_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.zip`;
-    const path = await nativeSaveBlob(zipBlob, zipName, 'application/zip');
+    const ids = [];
 
-    for (const rec of withBlob) {
-      await clearRecordBlob(rec.id);
+    const res = await streamZipExport(zipName, async writer => {
+      let afterId = null;
+      while (true) {
+        const batch = await getRecordsPage(afterId, PAGE);
+        if (!batch.length) break;
+        for (const rec of batch) {
+          if (!(rec.blob instanceof Blob)) continue;
+          const lesson = lessonMap[rec.lessonId];
+          const lessonName = lesson ? (lesson.title || `第${lesson.lesson}课`) : `课程${rec.lessonId}`;
+          const safeName = lessonName.replace(/[\\/:*?"<>|]/g, '_') || '课程';
+          const rd = new Date(rec.time);
+          const ext = ((rec.blob.type || '').split('/')[1] || 'webm').split(';')[0];
+          const fname = `第${rec.attempt}次_${rd.getFullYear()}${pad(rd.getMonth() + 1)}${pad(rd.getDate())}_${pad(rd.getHours())}${pad(rd.getMinutes())}.${ext}`;
+          await writer.addBlob(`${safeName}/${fname}`, rec.blob);
+          ids.push(rec.id);
+        }
+        afterId = batch[batch.length - 1].id;
+        if (batch.length < PAGE) break;
+      }
+    });
+
+    // 只有 zip 完整落盘后才清除 App 内音频，避免失败导致数据丢失
+    for (const id of ids) {
+      await clearRecordBlob(id);
     }
 
     alert(
-      `导出完成：${withBlob.length} 条录音已保存` + (path ? `到：${path}` : '') +
+      `导出完成：${ids.length} 条录音已保存` + (res.path ? `到：${res.path}` : '') +
       `\n已从App内清除对应音频数据，释放空间。\n练习统计保持不变。`
     );
 

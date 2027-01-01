@@ -204,6 +204,23 @@ public class NativeUtils extends Plugin {
         });
     }
 
+    // 导出中途失败时清理：关闭流、撤销 MediaStore 待完成记录 / 删除已创建的半成品文件
+    @PluginMethod
+    public void saveAbort(PluginCall call) {
+        bridge.execute(() -> {
+            Uri uri = pendingUri;
+            String path = savePath;
+            closeQuietly();
+            savePath = "";
+            if (uri != null && Build.VERSION.SDK_INT >= 29) {
+                try { getContext().getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+            } else if (path != null && !path.isEmpty()) {
+                try { new File(path).delete(); } catch (Exception ignored) {}
+            }
+            call.resolve();
+        });
+    }
+
     private void closeQuietly() {
         try { if (saveStream != null) saveStream.close(); } catch (Exception ignored) {}
         saveStream = null;
