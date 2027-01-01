@@ -4,7 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test \"tests/*.test.cjs\""
+    "test": "node scripts/check-version.cjs && node --test \"tests/*.test.cjs\"",
+    "check:version": "node scripts/check-version.cjs"
   },
   "keywords": [],
   "author": "",
