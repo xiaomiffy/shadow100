@@ -7,8 +7,8 @@ android {
         applicationId "io.github.xiaomiffy.shadow100.offline"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 37
-        versionName "3.32-offline.6"
+        versionCode 38
+        versionName "3.32-offline.7"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // ONNX Runtime 原生库：只保留主流手机 ABI（arm64-v8a + armeabi-v7a），不打包 x86 模拟器库

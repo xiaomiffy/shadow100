@@ -6,7 +6,7 @@
 const TARGET = 100;
 const DEFAULT_CATEGORY = '新概念英语';
 const DEFAULT_CATEGORY_SEEDED_KEY = 'shadow_default_category_seeded';
-const APP_VERSION = '3.32-offline.6'; // 每次发新版就改这一处，首页底部会自动显示
+const APP_VERSION = '3.32-offline.7'; // 每次发新版就改这一处，首页底部会自动显示
 
 let currentCategory = null;
 let currentLesson = null;
