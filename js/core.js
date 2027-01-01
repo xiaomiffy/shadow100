@@ -7,6 +7,7 @@
 //   · 多次录音分组：recordingGroups
 //   · 录音波形：normalizeWavePeaks / appendWavePeak / wavePeaksFromSamples
 //   · 去首尾静音：detectSilenceTrim / normalizeTrimRange / trimmedWavePeaks
+//   · 语速与停顿分析：analyzeSpeech / speechCompareText
 //   · 单句循环：sentenceAt / sentenceRange / sentenceLoopStep
 //   · A-B 区间循环：abRangeValid / abLoopStep
 //   · 自动跟读状态机：autoShadowStart / autoShadowNext / autoShadowRecordMs / autoShadowRange
@@ -212,6 +213,84 @@ function trimmedWavePeaks(peaks, trim, maxBuckets) {
   const a = t ? Math.max(0, Math.min(n - 1, Math.floor(t.start * n))) : 0;
   const b = t ? Math.max(a + 1, Math.min(n, Math.ceil(t.end * n))) : n;
   return normalizeWavePeaks(src.slice(a, b), maxBuckets);
+}
+
+// ==========================================================================
+// 本地语速和停顿分析（第 17 项，纯本地、基于录好的波形峰值，不联网）
+//   输入：一段录音的 peaks（0..1）、总时长 duration（秒）、可选裁剪区间 trimStart/trimEnd
+//         （和新录音保存的去静音区间一致，只分析实际保留段）、原声句时长 sentenceDur（秒，可空）
+//   规则：静音阈值与去首尾静音一致（最大峰值的 8%）；首尾残余静音不算停顿、不计入出声；
+//         内部连续静音达到 0.25 秒才算一次停顿；更短的换气/气口算在出声里，不误报
+//   返回：{ duration 有效用时, voicedSec 出声时长, voicedRatio 出声占比,
+//           pauseCount, pauseTotal 停顿总时长, longestPause, pauses:[{at,dur}],
+//           sentenceDur 原声句时长|null, timeRatio 用时/原声|null }
+// ==========================================================================
+const PAUSE_MIN_SEC = 0.25;
+const round2 = v => Math.round(v * 100) / 100;
+
+function analyzeSpeech(peaks, duration, opts) {
+  const opt = opts || {};
+  const dur = Number(duration);
+  if (!Number.isFinite(dur) || dur <= 0) return null;
+  const trim = (opt.trim && typeof opt.trim === 'object')
+    ? normalizeTrimRange(opt.trim.start, opt.trim.end)
+    : normalizeTrimRange(opt.trimStart, opt.trimEnd);
+  const range = trim || { start: 0, end: 1 };
+  const effDur = dur * (range.end - range.start);
+  if (!(effDur > 0)) return null;
+  const seg = trimmedWavePeaks(peaks, trim, WAVE_MAX_BUCKETS);
+  if (seg.length < 3) return null;
+  let mx = 0;
+  seg.forEach(v => { if (v > mx) mx = v; });
+  if (mx <= 0.001) return null;                 // 整段几乎无声
+  const level = mx * TRIM_SILENCE_LEVEL;
+  const bucketSec = effDur / seg.length;
+  const minPause = Number(opt.minPauseSec) > 0 ? Number(opt.minPauseSec) : PAUSE_MIN_SEC;
+  const minBuckets = Math.max(2, Math.ceil(minPause / bucketSec - 1e-9));
+
+  let first = -1, last = -1;
+  for (let i = 0; i < seg.length; i++) {
+    if (seg[i] >= level) { if (first < 0) first = i; last = i; }
+  }
+  if (first < 0) return null;
+  const headSil = first * bucketSec;
+  const tailSil = (seg.length - 1 - last) * bucketSec;
+
+  const pauses = [];
+  let run = 0;
+  for (let i = first; i <= last; i++) {
+    if (seg[i] < level) { run++; continue; }
+    if (run >= minBuckets) {
+      pauses.push({ at: round2((i - run) * bucketSec), dur: round2(run * bucketSec) });
+    }
+    run = 0;
+  }
+  const pauseTotal = round2(pauses.reduce((s, p) => s + p.dur, 0));
+  const longestPause = pauses.reduce((m, p) => Math.max(m, p.dur), 0);
+  const voicedSec = round2(Math.max(0, effDur - headSil - tailSil - pauseTotal));
+  const sent = Number(opt.sentenceDur);
+  const sentenceDur = Number.isFinite(sent) && sent > 0 ? round2(sent) : null;
+
+  return {
+    duration: round2(effDur),
+    voicedSec,
+    voicedRatio: effDur > 0 ? round2(voicedSec / effDur) : 0,
+    pauseCount: pauses.length,
+    pauseTotal,
+    longestPause,
+    pauses,
+    sentenceDur,
+    timeRatio: sentenceDur ? round2(effDur / sentenceDur) : null
+  };
+}
+
+// 用时与原声对比文字：>1 慢，<1 快，±8% 以内算差不多；无效返回 ''
+function speechCompareText(ratio) {
+  const r = Number(ratio);
+  if (!Number.isFinite(r) || r <= 0) return '';
+  const pct = Math.round(Math.abs(r - 1) * 100);
+  if (pct <= 8) return '用时和原声差不多';
+  return r > 1 ? `比原声慢 ${pct}%` : `比原声快 ${pct}%`;
 }
 
 // ==========================================================================
@@ -881,6 +960,7 @@ if (typeof module !== 'undefined' && module.exports) {
     WAVE_MAX_BUCKETS, normalizeWavePeaks, appendWavePeak, wavePeaksFromSamples,
     TRIM_SILENCE_LEVEL, TRIM_MIN_SILENCE, TRIM_PAD, TRIM_MAX_REMOVE_RATIO,
     detectSilenceTrim, normalizeTrimRange, trimmedWavePeaks,
+    PAUSE_MIN_SEC, analyzeSpeech, speechCompareText,
     parseLyrics, lyricIndexAt, splitInlineBilingual, isCjkOnly,
     sentenceAt, sentenceRange, sentenceLoopStep, nextSentenceLoop,
     abRangeValid, abLoopStep,

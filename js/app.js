@@ -17,6 +17,8 @@ let recordTimer = null;
 let recordAutoStopTimer = null;  // 播放完5秒自动停止
 const RECORD_COLLAPSE_LIMIT = 7; // 练习记录默认只显示最近几条，多了收起
 let showAllRecords = false;      // 当前是否展开查看全部练习记录
+let recordById = new Map();      // 当前课程的练习记录索引（语速分析按 id 取记录）
+let lessonAudioDuration = NaN;   // 当前课程原声总时长（秒）；算最后一句原声时长用
 
 // ========== 初始化 ==========
 async function init() {
@@ -27,7 +29,15 @@ async function init() {
   setupTexts();
   setupZipImport();
   const audioEl = document.getElementById('audio');
-  if (audioEl) audioEl.addEventListener('loadedmetadata', applySpeed);
+  if (audioEl) {
+    audioEl.addEventListener('loadedmetadata', () => {
+      // 只听原声时记录本课原声总时长，供最后一句语速对比用（换到跟读录音时不要覆盖）
+      if (shadowMode === 'original' && Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+        lessonAudioDuration = audioEl.duration;
+      }
+      applySpeed();
+    });
+  }
   applySpeed();
   setupSentenceLoop();
   setupABLoop();
@@ -1858,6 +1868,7 @@ async function openPractice(id) {
   // 每次进入课程都默认跟读原声
   shadowMode = 'original';
   shadowRecId = null;
+  lessonAudioDuration = NaN;   // 换课后原声时长重新量
   loadOriginalAudio();
   applySpeed();
   if (!hasPlayableAudio(currentLesson)) {
@@ -1887,6 +1898,7 @@ async function renderPractice() {
   if (!currentLesson) return;
 
   const records = await getRecordsByLesson(currentLesson.id);
+  recordById = new Map(records.map(r => [r.id, r]));
   const count = records.length;
   if (typeof updateSentenceCounts === 'function') updateSentenceCounts(records);   // 刷新每句已练次数
 
@@ -1922,10 +1934,25 @@ async function renderPractice() {
     const dur = Number(rec.duration);
     const durTxt = Number.isFinite(dur) && dur > 0 ? ` · ${formatTime(Math.round(dur))}` : '';
     const trimmed = hasBlob && !!recordTrimRange(rec);
+    // 语速 / 停顿分析（纯本地）：有保存的峰值直接算；旧录音给按钮，点开时临时补算
+    let speechSum = '', speechDet = '', needPeaks = false;
+    if (Array.isArray(rec.peaks) && rec.peaks.length >= 3) {
+      const a = speechForRecord(rec);
+      if (a) { speechSum = speechSummaryText(a); speechDet = speechDetailHtml(a); }
+      else { speechSum = '💬 未检测到有效语音'; speechDet = speechDetailHtml(null); }
+    } else if (hasBlob) {
+      speechSum = '📊 点击分析语速 / 停顿';
+      needPeaks = true;
+    }
+    const speechHtml = speechSum
+      ? `<button type="button" id="speech-sum-${rec.id}" class="rec-speech-sum" aria-expanded="false" onclick="toggleSpeechDetail(${rec.id})">${speechSum}</button>`
+        + `<div id="speech-detail-${rec.id}" class="rec-speech-detail hidden"${needPeaks ? ' data-need-peaks="1"' : ''}>${speechDet}</div>`
+      : '';
     div.innerHTML = `
       <div class="info">
         <div>${titleHtml}${trimmed ? ' <span class="rec-trim-tag" title="回放时自动跳过首尾静音">已去静音</span>' : ''}</div>
         <div class="time">${new Date(rec.time).toLocaleString()}${durTxt}</div>
+        ${speechHtml}
       </div>
       <div class="btns">
         ${hasBlob ? `
@@ -2036,6 +2063,102 @@ function detectRecordTrim(peaks) {
 }
 function applyTrimToRecord(record, trim) {
   if (record && trim) { record.trimStart = trim.start; record.trimEnd = trim.end; }
+}
+
+// ========== 本地语速和停顿分析（第 17 项，纯本地计算，不联网） ==========
+// 用保存的波形峰值 + 去静音区间 + 原声句时长，算：有效用时、出声占比、停顿次数/位置/最长停顿。
+// 只用于展示，不改录音、不写数据库；旧录音没有峰值时点「分析」再临时算一次。
+function sentenceDurationFor(sentenceIndex) {
+  if (!Number.isInteger(sentenceIndex) || sentenceIndex < 0) return null;
+  if (typeof getLessonLyrics !== 'function' || typeof sentenceRange !== 'function') return null;
+  const lyr = getLessonLyrics();
+  if (!lyr || !lyr.synced || !lyr.entries || sentenceIndex >= lyr.entries.length) return null;
+  const range = sentenceRange(lyr.entries, sentenceIndex, lessonAudioDuration);
+  if (!range) return null;
+  const d = range.end - range.start;
+  return Number.isFinite(d) && d > 0 ? d : null;
+}
+
+// 单条录音的分析结果；没有可用峰值 / 全是静音返回 null
+function speechForRecord(rec, peaksOverride) {
+  if (!rec || typeof analyzeSpeech !== 'function') return null;
+  const peaks = (Array.isArray(peaksOverride) && peaksOverride.length) ? peaksOverride : rec.peaks;
+  if (!Array.isArray(peaks) || peaks.length < 3) return null;
+  const idx = Number.isInteger(rec.sentenceIndex) ? rec.sentenceIndex : -1;
+  return analyzeSpeech(peaks, rec.duration, {
+    trim: recordTrimRange(rec),
+    sentenceDur: sentenceDurationFor(idx)
+  });
+}
+
+function speechSummaryText(a) {
+  if (!a) return '';
+  const parts = [`${a.duration.toFixed(1)}s`];
+  parts.push(a.pauseCount ? `停顿 ${a.pauseCount} 次` : '无停顿');
+  const cmp = (typeof speechCompareText === 'function') ? speechCompareText(a.timeRatio) : '';
+  if (cmp) parts.push(cmp);
+  return `💬 ${parts.join(' · ')}`;
+}
+
+function speechDetailHtml(a) {
+  const esc = (typeof escHtml === 'function') ? escHtml : (s => String(s));
+  if (!a) return '<div class="rec-speech-empty">录音大部分是静音，无法分析语速和停顿</div>';
+  const lines = [];
+  if (a.sentenceDur) {
+    lines.push(`原声 ${a.sentenceDur.toFixed(1)}s · 我的有效用时 ${a.duration.toFixed(1)}s（${speechCompareText(a.timeRatio)}）`);
+  } else {
+    lines.push(`我的有效用时 ${a.duration.toFixed(1)}s（整课录音没有单句原声时长可对比）`);
+  }
+  lines.push(`出声 ${a.voicedSec.toFixed(1)}s（占 ${Math.round(a.voicedRatio * 100)}%）· 停顿 ${a.pauseCount} 次`
+    + (a.pauseCount ? `，共 ${a.pauseTotal.toFixed(1)}s，最长 ${a.longestPause.toFixed(1)}s` : ''));
+  if (a.pauseCount) {
+    lines.push(`停顿位置：${a.pauses.map(p => `${p.at.toFixed(1)}s`).join('、')}`);
+  }
+  return lines.map(t => `<div>${esc(t)}</div>`).join('');
+}
+
+async function toggleSpeechDetail(id) {
+  const det = document.getElementById(`speech-detail-${id}`);
+  const sum = document.getElementById(`speech-sum-${id}`);
+  if (!det) return;
+  if (!det.classList.contains('hidden')) {
+    det.classList.add('hidden');
+    if (sum) sum.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  if (det.dataset.needPeaks === '1') {
+    if (det.dataset.pending === '1') return;
+    det.dataset.pending = '1';
+    if (sum) sum.textContent = '📊 正在分析…';
+    const rec = recordById.get(id);
+    let peaks = null;
+    if (rec) {
+      const cached = recordPeaksCache.get(id);
+      if (Array.isArray(rec.peaks) && rec.peaks.length) peaks = rec.peaks;
+      else if (cached && cached.length) peaks = cached;
+      else if (rec.blob instanceof Blob) {
+        peaks = await computeOldRecordPeaks(rec.blob);
+        if (peaks && peaks.length) cacheRecordPeaks(id, peaks);
+      }
+    }
+    delete det.dataset.needPeaks;
+    det.dataset.pending = '';
+    if (peaks && peaks.length) {
+      const a = speechForRecord(rec, peaks);
+      if (a) {
+        if (sum) sum.textContent = speechSummaryText(a);
+        det.innerHTML = speechDetailHtml(a);
+      } else {
+        if (sum) sum.textContent = '💬 未检测到有效语音';
+        det.innerHTML = speechDetailHtml(null);
+      }
+    } else {
+      if (sum) sum.textContent = '📊 无法读取录音波形';
+      det.innerHTML = '<div class="rec-speech-empty">这段录音没有保存波形，也无法临时计算（文件过大或不可用）</div>';
+    }
+  }
+  det.classList.remove('hidden');
+  if (sum) sum.setAttribute('aria-expanded', 'true');
 }
 
 // ========== 录音 / 回放波形 ==========
