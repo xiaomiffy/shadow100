@@ -5,11 +5,11 @@
 
 // ★★★ 上架前请把下面三项填好 ★★★
 const LEGAL = {
-  DEVELOPER_NAME: 'xiaomiffy（离线分支，原作者叶赛文）',                // 开发者/主体名称（与小米开发者账号、软著、备案主体保持一致）
+  DEVELOPER_NAME: 'loi（离线分支，原作者叶赛文）',                // 开发者/主体名称（与小米开发者账号、软著、备案主体保持一致）
   CONTACT_EMAIL: '',     // 联系邮箱
   ICP_NUMBER: '',      // APP 备案号，如：京ICP备12345678号-2A。备案通过前留空（留空则不显示）
-  POLICY_DATE: '2026年12月30日',
-  POLICY_VERSION: 1    // 政策内容有实质修改时 +1，所有用户会被重新询问一次
+  POLICY_DATE: '2027年1月1日',
+  POLICY_VERSION: 2    // 政策内容有实质修改时 +1，所有用户会被重新询问一次
 };
 
 const PRIVACY_KEY = 'shadow_privacy_agreed';
@@ -97,7 +97,7 @@ function privacyHtml() {
     },
     {
       h: '九、联系我们',
-      p: [`离线版由 xiaomiffy 个人维护。反馈问题时，请勿公开上传录音或备份。`]
+      p: [`离线版由 loi 个人维护。反馈问题时，请勿公开上传录音或备份。`]
     }
   ];
 
