@@ -5,7 +5,8 @@
 
 const TARGET = 100;
 const DEFAULT_CATEGORY = '新概念英语';
-const APP_VERSION = '3.32-offline.5'; // 每次发新版就改这一处，首页底部会自动显示
+const DEFAULT_CATEGORY_SEEDED_KEY = 'shadow_default_category_seeded';
+const APP_VERSION = '3.32-offline.6'; // 每次发新版就改这一处，首页底部会自动显示
 
 let currentCategory = null;
 let currentLesson = null;
@@ -22,7 +23,13 @@ let lessonAudioDuration = NaN;   // 当前课程原声总时长（秒）；算�
 
 // ========== 初始化 ==========
 async function init() {
-  await ensureCategory(DEFAULT_CATEGORY);
+  // 只在首次安装（从未初始化过默认分类、且库里还没有分类）时建「新概念英语」；
+  // 用户主动删掉后不再自动补回，否则删了重开又会出现
+  let seeded = false;
+  try { seeded = !!localStorage.getItem(DEFAULT_CATEGORY_SEEDED_KEY); } catch (e) {}
+  const cats = await getAllCategories();
+  if (!cats.length && !seeded) await ensureCategory(DEFAULT_CATEGORY);
+  try { localStorage.setItem(DEFAULT_CATEGORY_SEEDED_KEY, '1'); } catch (e) {}
   await renderHome();
   setupSearch();
   setupImport();
