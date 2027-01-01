@@ -716,14 +716,16 @@ function classifyZipPaths(paths) {
   return { audio, text, ignored };
 }
 
-function planZipImport(audioPaths, textFiles, existing, numRule) {
+// 音频导入去重计划（手动导入与 ZIP 导入共用同一套规则）：
+//   normKey(去扩展名后的标题) 相同视为同一课；已有语音则跳过（dup），
+//   课程在但语音缺失则补回（fix），同批队列里重复的也跳过（dup）。
+function planAudioImport(names, existing) {
   const existMap = new Map();
   existing.forEach(l => { const k = normKey(l.title || ''); if (k && !existMap.has(k)) existMap.set(k, l); });
   const seen = new Set();
-  const audio = [];
+  const rows = [];
   let count = 0;
-  audioPaths.forEach(path => {
-    const name = zipBase(path);
+  names.forEach(name => {
     const title = name.replace(/\.[^.]+$/, '');
     const key = normKey(title);
     const m = name.match(/(\d+)/);
@@ -731,9 +733,15 @@ function planZipImport(audioPaths, textFiles, existing, numRule) {
     const ex = key ? existMap.get(key) : null;
     const fix = !!ex && !hasPlayableAudio(ex);
     const dup = !!key && ((!!ex && !fix) || seen.has(key));
-    audio.push({ path, name, title, lesson, dup, fix, fixId: fix ? ex.id : null, mime: ZIP_MIME[zipExt(name)] || 'audio/mpeg' });
+    rows.push({ name, title, lesson, dup, fix, fixId: fix ? ex.id : null });
     if (!dup) { if (key) seen.add(key); if (!fix) count++; }
   });
+  return rows;
+}
+
+function planZipImport(audioPaths, textFiles, existing, numRule) {
+  const audio = planAudioImport(audioPaths.map(zipBase), existing).map((r, i) =>
+    Object.assign(r, { path: audioPaths[i], mime: ZIP_MIME[zipExt(r.name)] || 'audio/mpeg' }));
 
   const virtual = audio.filter(a => !a.dup && !a.fix).map((a, i) => ({ id: 1e9 + i, lesson: a.lesson, book: 1, title: a.title }));
   const lookup = buildLessonLookup(existing.concat(virtual));
@@ -968,7 +976,7 @@ if (typeof module !== 'undefined' && module.exports) {
     detectTextType, lessonNumFromName, labelOfLesson, looksLikeLrc,
     stripTypeWords, normKey, buildLessonLookup, matchLessonForFile, planTextImport,
     ZIP_AUDIO_EXT, ZIP_TEXT_EXT, ZIP_MIME,
-    hasPlayableAudio, zipExt, zipBase, zipDir, classifyZipPaths, planZipImport,
+    hasPlayableAudio, zipExt, zipBase, zipDir, classifyZipPaths, planAudioImport, planZipImport,
     validateBackup, dayKey, computeStats,
     normalizeDailyGoal, dailyGoalProgress,
     lessonCompletion, completionOverview,

@@ -3183,27 +3183,43 @@ async function doImport() {
   btn.disabled = true;
   btn.textContent = '导入中…';
 
-  let count = 0;
-  for (const aq of audioQueue) {
-    // 课号：从文件名第一个数字串提取；没有则递增
-    const match = aq.name.match(/(\d+)/);
-    const lessonNum = match ? parseInt(match[1]) : count + 1;
-
-    await addLesson({
-      categoryId: catId,
-      book: 1,
-      lesson: lessonNum,
-      title: baseName(aq.name),
-      subtitle: '',
-      lyrics: null,
-      audioBlob: aq.file || null,
-      audioUri: aq.uri || null,
-      time: Date.now()
-    });
-    count++;
+  try {
+    // 与一键 ZIP 导入共用同一套去重规则：同名已有语音跳过，课程在但缺语音则只补回
+    const existing = await getLessonsByCategory(catId);
+    const plan = planAudioImport(audioQueue.map(q => q.name), existing);
+    let added = 0, fixed = 0, skipped = 0;
+    for (let i = 0; i < plan.length; i++) {
+      const p = plan[i], aq = audioQueue[i];
+      btn.textContent = `导入中… ${i + 1}/${plan.length}`;
+      if (p.dup) { skipped++; continue; }
+      if (p.fix) {
+        await saveLessonAudio(p.fixId, aq.file);
+        fixed++;
+        continue;
+      }
+      await addLesson({
+        categoryId: catId,
+        book: 1,
+        lesson: p.lesson,
+        title: p.title,
+        subtitle: '',
+        lyrics: null,
+        audioBlob: aq.file || null,
+        audioUri: aq.uri || null,
+        time: Date.now()
+      });
+      added++;
+    }
+    const msg = (added || fixed)
+      ? `已导入 ${added} 个课程` + (fixed ? `，补回 ${fixed} 个语音` : '') + (skipped ? `，跳过 ${skipped} 个重复` : '')
+      : `没有新增：${skipped} 个音频已存在（同名已有语音自动跳过）`;
+    alert(msg);
+  } catch (e) {
+    alert('导入失败：' + ((e && e.message) ? e.message : e));
+  } finally {
+    btn.disabled = false;
+    renderQueue();
   }
-
-  alert(`已导入 ${count} 个课程`);
 
   // 清空队列并返回
   clearQueue();
